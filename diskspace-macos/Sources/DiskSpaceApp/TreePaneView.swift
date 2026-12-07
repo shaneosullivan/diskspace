@@ -170,9 +170,27 @@ final class TreePaneView: NSView {
     }
 
     /// Call after the outline's own data changes.
+    ///
+    /// While the outline has as many rows as this column, the sizes on screen are
+    /// rewritten where they are. A reload would rebuild every visible row, and
+    /// this is called ten times a second during a scan.
     func reloadPinnedColumn() {
         updateNameColumnWidth()
-        sizeTable.reloadData()
+        if sizeTable.numberOfRows == outlineView.numberOfRows {
+            let visible = sizeTable.rows(in: sizeTable.visibleRect)
+            if visible.length > 0 {
+                for row in visible.location..<(visible.location + visible.length) {
+                    guard
+                        let cell = sizeTable.view(atColumn: 0, row: row, makeIfNecessary: false)
+                            as? NSTableCellView, let field = cell.textField
+                    else { continue }
+                    let text = sizeTextForRow?(row) ?? ""
+                    if field.stringValue != text { field.stringValue = text }
+                }
+            }
+        } else {
+            sizeTable.reloadData()
+        }
         nameScrolled()
     }
 
