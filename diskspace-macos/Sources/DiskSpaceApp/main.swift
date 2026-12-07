@@ -550,7 +550,15 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         window.title = "Disk Space"
         window.center()
         buildUI()
-        session.onRefresh = { [weak self] in self?.refresh(live: true) }
+        // Paced only while a scan is running. The same callback reports the end
+        // of a scan, a folder refresh and a delete, and those must redraw at
+        // once: treated as one more tick, the last redraw was dropped whenever
+        // the map had drawn within its pacing interval — up to a second on a
+        // large tree — and the map was left showing the tree as it had been.
+        session.onRefresh = { [weak self] in
+            guard let self else { return }
+            self.refresh(live: self.session.isScanning)
+        }
         MainMenu.install(target: self)
         NotificationCenter.default.addObserver(
             self, selector: #selector(preferencesChanged),
