@@ -100,9 +100,13 @@ run_one() {  # $1 side  $2 label for the file
       DYLD_INSERT_LIBRARIES="$WORK/perfprobe.dylib" "$bin" "$SCAN_ROOT" > "$RUN/$2.log" 2>&1 &
   fi
   local app=$!
-  ( sleep 2100; kill -9 "$app" 2>/dev/null ) &
+  # Its output goes nowhere, or the sleep would hold this script's own output
+  # open for half an hour after the script had finished, and anything reading
+  # it through a pipe would wait that long.
+  ( sleep 2100; kill -9 "$app" 2>/dev/null ) > /dev/null 2>&1 &
   local guard=$!
   wait "$app" || true
+  pkill -P "$guard" 2>/dev/null || true
   kill "$guard" 2>/dev/null || true
   wait "$guard" 2>/dev/null || true
   [ -s "$RUN/$2.json" ] || { echo "the app produced no results for $2 (see $RUN/$2.log)" >&2; exit 2; }

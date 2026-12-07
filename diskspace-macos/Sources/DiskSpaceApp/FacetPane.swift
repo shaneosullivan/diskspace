@@ -177,16 +177,62 @@ final class FacetTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         if !ascending { rows.reverse() }
     }
 
+    /// The font size the rows on screen were built at.
+    private var shownFontSize: CGFloat = 0
+
+    /// Shows the current rows, keeping what is picked.
+    ///
+    /// A reload throws away every row on screen and builds it again, and this
+    /// runs ten times a second during a scan. A row is only a swatch and three
+    /// strings, so while the number of rows stands the ones on screen are
+    /// rewritten where they are; the selection is put back by id either way,
+    /// since a re-sort moves the rows under it.
     private func reloadKeepingSelection() {
         guard let tableView else { return }
-        tableView.reloadData()
+        let fontSize = Preferences.shared.fontSize(small: smallFont)
+        if rows.count != tableView.numberOfRows || fontSize != shownFontSize {
+            shownFontSize = fontSize
+            tableView.reloadData()
+        } else {
+            let visible = tableView.rows(in: tableView.visibleRect)
+            if visible.length > 0 {
+                for row in visible.location..<(visible.location + visible.length)
+                where row < rows.count {
+                    for (index, column) in tableView.tableColumns.enumerated() {
+                        guard
+                            let view = tableView.view(
+                                atColumn: index, row: row, makeIfNecessary: false)
+                        else { continue }
+                        show(rows[row], in: view, column: column.identifier.rawValue)
+                    }
+                }
+            }
+        }
         var indexes = IndexSet()
         for (i, row) in rows.enumerated() where selectedIDs.contains(row.id) {
             indexes.insert(i)
         }
+        guard indexes != tableView.selectedRowIndexes else { return }
         isRestoringSelection = true
         tableView.selectRowIndexes(indexes, byExtendingSelection: false)
         isRestoringSelection = false
+    }
+
+    /// Puts one row's figures into a cell that already exists.
+    private func show(_ entry: Row, in view: NSView, column id: String) {
+        if id == "colour" {
+            (view as? SwatchCellView)?.swatch.layer?.backgroundColor = entry.colour.cgColor
+            return
+        }
+        guard let field = (view as? NSTableCellView)?.textField else { return }
+        let text: String
+        switch id {
+        case "kind": text = entry.label
+        case "size": text = Format.bytes(entry.bytes)
+        default: text = Format.count(entry.count)
+        }
+        // Only what has changed, so an unchanged row is not redrawn.
+        if field.stringValue != text { field.stringValue = text }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -223,19 +269,20 @@ final class FacetTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
         switch id {
         case "colour":
-            let swatch = NSView()
+            let swatchCell = SwatchCellView()
+            let swatch = swatchCell.swatch
             swatch.wantsLayer = true
             swatch.layer?.backgroundColor = entry.colour.cgColor
             swatch.layer?.cornerRadius = 2
             swatch.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(swatch)
+            swatchCell.addSubview(swatch)
             NSLayoutConstraint.activate([
-                swatch.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                swatch.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                swatch.leadingAnchor.constraint(equalTo: swatchCell.leadingAnchor, constant: 2),
+                swatch.centerYAnchor.constraint(equalTo: swatchCell.centerYAnchor),
                 swatch.widthAnchor.constraint(equalToConstant: 12),
                 swatch.heightAnchor.constraint(equalToConstant: 12),
             ])
-            return cell
+            return swatchCell
         case "kind":
             text.stringValue = entry.label
         case "size":

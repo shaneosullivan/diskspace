@@ -1,6 +1,21 @@
 import AppKit
 import DiskScanCore
 
+// MARK: - List cells
+
+/// A cell that is only a colour swatch, kept reachable so the colour can be
+/// changed without rebuilding the cell.
+final class SwatchCellView: NSTableCellView {
+    let swatch = NSView()
+}
+
+/// A row of the file list: a swatch and a name. Remembers what it is showing, so
+/// a refresh that changes nothing costs nothing.
+final class NameCellView: NSTableCellView {
+    let swatch = NSView()
+    var shown: (node: Int32, flags: UInt8, colour: UInt32, fontSize: CGFloat)?
+}
+
 // MARK: - File tree column
 
 final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -47,6 +62,17 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             sortedCache.removeAll(keepingCapacity: true)
             cacheGeneration = session.generation
             cacheMetric = session.metric
+        }
+
+        // A reload throws away every row on screen and builds it again. During a
+        // scan this runs ten times a second, and almost every time the rows are
+        // the ones already there: the same entries in the same order, only their
+        // sizes moving, which the pinned column shows. So look first, and reload
+        // only when what is on screen is no longer what the tree says.
+        if didExpandRoot, rowsMatchModel() {
+            refreshVisibleCells()
+            onRowsChanged?()
+            return
         }
 
         // What was selected, and where the topmost selected row was sitting.
@@ -203,65 +229,124 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         return arena.isDirectory(Int(n)) && !children(of: n).isEmpty
     }
 
+    /// Whether the rows on screen are exactly the rows the tree now calls for:
+    /// the same entry on every row, each with the same disclosure triangle, and
+    /// the same children under everything that is open.
+    private func rowsMatchModel() -> Bool {
+        guard let outlineView, let arena = session?.arena, arena.count > 0,
+            outlineView.numberOfRows > 0
+        else { return false }
+        var row = 0
+        // Open folders still to be checked, deepest last; each with its children
+        // as the tree orders them now and how far down them the walk has got.
+        var open: [(children: [Int32], next: Int)] = [([0], 0)]
+        while let top = open.last {
+            guard top.next < top.children.count else {
+                open.removeLast()
+                continue
+            }
+            open[open.count - 1].next += 1
+            let expected = top.children[top.next]
+            guard row < outlineView.numberOfRows, let item = outlineView.item(atRow: row),
+                node(from: item) == expected
+            else { return false }
+            row += 1
+            if outlineView.isExpandable(item) != self.outlineView(outlineView, isItemExpandable: item)
+            {
+                return false
+            }
+            if outlineView.isItemExpanded(item) {
+                open.append((children(of: expected), 0))
+            }
+        }
+        return row == outlineView.numberOfRows
+    }
+
+    /// Brings the rows on screen up to date where they stand, for a refresh that
+    /// found nothing to reload.
+    private func refreshVisibleCells() {
+        guard let outlineView, let arena = session?.arena else { return }
+        let visible = outlineView.rows(in: outlineView.visibleRect)
+        guard visible.length > 0 else { return }
+        for row in visible.location..<(visible.location + visible.length) {
+            guard let item = outlineView.item(atRow: row),
+                let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false)
+                    as? NameCellView
+            else { continue }
+            let n = Int(node(from: item))
+            if n < arena.count { show(n, in: cell, arena: arena) }
+        }
+    }
+
+    /// Fills in a row's swatch and name, unless it is already showing them.
+    private func show(_ n: Int, in cell: NameCellView, arena: NodeArena) {
+        let fontSize = Preferences.shared.fontSize(small: smallFont)
+        let colour = palette.colour(forKind: arena.kind[n])
+        let flags = arena.flags[n]
+        if let shown = cell.shown, shown.node == Int32(n), shown.flags == flags,
+            shown.colour == colour, shown.fontSize == fontSize
+        {
+            return
+        }
+        cell.shown = (Int32(n), flags, colour, fontSize)
+        cell.swatch.layer?.backgroundColor = palette.nsColor(forKind: arena.kind[n]).cgColor
+        guard let text = cell.textField else { return }
+        text.font = .systemFont(ofSize: fontSize)
+        let name = n == 0 ? (session?.rootPath ?? "/") : arena.name(n)
+        // A sync provider's folder, or a file inside one, can honestly
+        // weigh nothing. A row reading 0 bytes with no explanation looks
+        // like a bug in the program rather than a fact about the disk.
+        var note: String?
+        if flags & NodeFlags.isCloudUnread != 0 {
+            // Whether it was opened is recorded rather than guessed from
+            // having no children: a folder that was walked and really is
+            // empty is a different thing. Any folder can carry this, not
+            // only a provider's root — skipping part way through leaves the
+            // root already walked and its subfolders unread, and those were
+            // showing 0 bytes with nothing to explain them.
+            note = "cloud storage · not scanned"
+        } else if flags & NodeFlags.isCloudRoot != 0 {
+            note = "cloud storage"
+        } else if flags & NodeFlags.isCloudPlaceholder != 0 {
+            note = "online only"
+        }
+        if let note {
+            text.attributedStringValue = nameWithNote(name, note, size: fontSize)
+        } else {
+            text.stringValue = name
+        }
+    }
+
     func outlineView(
         _ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any
     ) -> NSView? {
-        guard let arena = session?.arena, let id = tableColumn?.identifier.rawValue else {
+        guard let arena = session?.arena, tableColumn?.identifier.rawValue == "name" else {
             return nil
         }
         let n = Int(node(from: item))
         guard n < arena.count else { return nil }
 
-        let cell = NSTableCellView()
+        let cell = NameCellView()
         let text = NSTextField(labelWithString: "")
-        text.font = .systemFont(ofSize: Preferences.shared.fontSize(small: smallFont))
         text.lineBreakMode = .byTruncatingTail
         text.translatesAutoresizingMaskIntoConstraints = false
-
-        if id == "name" {
-            let swatch = NSView()
-            swatch.wantsLayer = true
-            swatch.layer?.backgroundColor = palette.nsColor(forKind: arena.kind[n]).cgColor
-            swatch.layer?.cornerRadius = 2
-            swatch.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(swatch)
-            cell.addSubview(text)
-            let name = n == 0 ? (session?.rootPath ?? "/") : arena.name(n)
-            // A sync provider's folder, or a file inside one, can honestly
-            // weigh nothing. A row reading 0 bytes with no explanation looks
-            // like a bug in the program rather than a fact about the disk.
-            let flags = arena.flags[n]
-            var note: String?
-            if flags & NodeFlags.isCloudUnread != 0 {
-                // Whether it was opened is recorded rather than guessed from
-                // having no children: a folder that was walked and really is
-                // empty is a different thing. Any folder can carry this, not
-                // only a provider's root — skipping part way through leaves the
-                // root already walked and its subfolders unread, and those were
-                // showing 0 bytes with nothing to explain them.
-                note = "cloud storage · not scanned"
-            } else if flags & NodeFlags.isCloudRoot != 0 {
-                note = "cloud storage"
-            } else if flags & NodeFlags.isCloudPlaceholder != 0 {
-                note = "online only"
-            }
-            if let note {
-                text.attributedStringValue = nameWithNote(
-                    name, note, size: text.font?.pointSize ?? 11)
-            } else {
-                text.stringValue = name
-            }
-            NSLayoutConstraint.activate([
-                swatch.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
-                swatch.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                swatch.widthAnchor.constraint(equalToConstant: 10),
-                swatch.heightAnchor.constraint(equalToConstant: 10),
-                text.leadingAnchor.constraint(equalTo: swatch.trailingAnchor, constant: 5),
-                text.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
-                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            ])
-        }
+        let swatch = cell.swatch
+        swatch.wantsLayer = true
+        swatch.layer?.cornerRadius = 2
+        swatch.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(swatch)
+        cell.addSubview(text)
         cell.textField = text
+        NSLayoutConstraint.activate([
+            swatch.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            swatch.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            swatch.widthAnchor.constraint(equalToConstant: 10),
+            swatch.heightAnchor.constraint(equalToConstant: 10),
+            text.leadingAnchor.constraint(equalTo: swatch.trailingAnchor, constant: 5),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        show(n, in: cell, arena: arena)
         return cell
     }
 
