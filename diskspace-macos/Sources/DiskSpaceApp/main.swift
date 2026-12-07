@@ -1,106 +1,6 @@
 import AppKit
 import DiskScanCore
 
-// MARK: - Kind statistics column
-
-final class KindTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    private weak var tableView: NSTableView?
-    private let palette: KindPalette
-    private var rows: [(kind: Int16, bytes: Int64, count: Int)] = []
-    private var sortKey = "size"
-    private var ascending = false
-    var session: ScanSession?
-    /// Set from settings; rows redraw at the smaller size on the next refresh.
-    var smallFont = false
-
-    init(tableView: NSTableView, palette: KindPalette) {
-        self.tableView = tableView
-        self.palette = palette
-        super.init()
-        tableView.dataSource = self
-        tableView.delegate = self
-    }
-
-    func refresh() {
-        rows =
-            session?.scanner?.kindTotals(
-                metric: session?.metric ?? .total,
-                useLogicalSize: !Preferences.shared.showPhysicalFileSize) ?? []
-        applySort()
-        tableView?.reloadData()
-    }
-
-    private func applySort() {
-        switch sortKey {
-        case "kind":
-            rows.sort { FileKind.names[Int($0.kind)] < FileKind.names[Int($1.kind)] }
-        case "files":
-            rows.sort { $0.count < $1.count }
-        default:
-            rows.sort { $0.bytes < $1.bytes }
-        }
-        if !ascending { rows.reverse() }
-    }
-
-    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-
-    func tableView(
-        _ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
-    ) {
-        guard let d = tableView.sortDescriptors.first, let key = d.key else { return }
-        sortKey = key
-        ascending = d.ascending
-        applySort()
-        tableView.reloadData()
-    }
-
-    func tableView(
-        _ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int
-    ) -> NSView? {
-        guard row < rows.count, let id = tableColumn?.identifier.rawValue else { return nil }
-        let entry = rows[row]
-        let cell = NSTableCellView()
-        let text = NSTextField(labelWithString: "")
-        text.font = .systemFont(ofSize: Preferences.shared.fontSize(small: smallFont))
-        text.lineBreakMode = .byTruncatingTail
-        text.translatesAutoresizingMaskIntoConstraints = false
-
-        switch id {
-        case "colour":
-            let swatch = NSView()
-            swatch.wantsLayer = true
-            swatch.layer?.backgroundColor = palette.nsColor(forKind: entry.kind).cgColor
-            swatch.layer?.cornerRadius = 2
-            swatch.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(swatch)
-            NSLayoutConstraint.activate([
-                swatch.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                swatch.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                swatch.widthAnchor.constraint(equalToConstant: 12),
-                swatch.heightAnchor.constraint(equalToConstant: 12),
-            ])
-            return cell
-        case "kind":
-            text.stringValue = FileKind.names[Int(entry.kind)]
-        case "size":
-            text.stringValue = Format.bytes(entry.bytes)
-            text.alignment = .right
-        default:
-            text.stringValue = Format.count(entry.count)
-            text.alignment = .right
-        }
-
-        cell.addSubview(text)
-        cell.textField = text
-        NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        return cell
-    }
-}
-
 // MARK: - File tree column
 
 final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -117,6 +17,12 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private var cacheGeneration = -1
     private var cacheMetric: SizeMetric = .total
     private var didExpandRoot = false
+    /// Per-node sizes for the active file-type/category filter, or nil for none.
+    /// When set, rows that hold none of the selected content drop out and the rest
+    /// are sized and sorted by the matching bytes beneath them.
+    var filteredSizes: [Int64]? {
+        didSet { sortedCache.removeAll(keepingCapacity: true) }
+    }
     /// True while a refresh is putting the previous selection back, so the
     /// change is not mistaken for the user picking a row.
     private var isRestoringSelection = false
@@ -253,7 +159,14 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         var kids = range.map { Int32($0) }.filter {
             arena.flags[Int($0)] & NodeFlags.isRemoved == 0
         }
-        kids.sort { arena.size(metric, Int($0)) > arena.size(metric, Int($1)) }
+        if let filter = filteredSizes {
+            // A filter hides whatever holds none of the selected content, and
+            // orders what is left by how much of it each row holds.
+            kids = kids.filter { Int($0) < filter.count && filter[Int($0)] > 0 }
+            kids.sort { filter[Int($0)] > filter[Int($1)] }
+        } else {
+            kids.sort { arena.size(metric, Int($0)) > arena.size(metric, Int($1)) }
+        }
         sortedCache[node] = kids
         return kids
     }
@@ -283,9 +196,11 @@ final class TreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let arena = session?.arena else { return false }
-        let n = Int(node(from: item))
-        guard n < arena.count else { return false }
-        return arena.isDirectory(n) && !arena.children(of: n).isEmpty
+        let n = node(from: item)
+        guard Int(n) < arena.count else { return false }
+        // Through `children(of:)` so a filter that empties a folder also stops it
+        // offering a disclosure triangle onto nothing.
+        return arena.isDirectory(Int(n)) && !children(of: n).isEmpty
     }
 
     func outlineView(
@@ -502,8 +417,15 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
     private let refreshButton = NSButton()
     private let openButton = NSButton()
     private let metricPopUp = NSPopUpButton()
+    /// Above the left pane: lists the scan by file type or by category.
+    private let facetPopUp = NSPopUpButton()
+    /// Per-node sizes for what is picked in the left pane, or nil when nothing
+    /// is. Shared by the size column, the inspectors and the map.
+    private var filteredSizes: [Int64]?
+    /// Works out category totals and filtered sizes off the main thread.
+    private let facetEngine = FacetEngine()
 
-    private var kindController: KindTableController!
+    private var kindController: FacetTableController!
     private var treeController: TreeController!
     private var welcomeView: WelcomeView!
     private var pendingView: PendingDeletesView!
@@ -606,6 +528,14 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         treemapView.setArena(nil)
         treemapView.highlightedNode = nil
         treemapView.resetLivePacing()
+        // The picks belonged to the last tree; carrying them over would open the
+        // new scan already filtered, with nothing on screen saying why.
+        kindController.clearSelection()
+        kindController.clearCategoryTotals()
+        facetEngine.reset()
+        filteredSizes = nil
+        treeController.filteredSizes = nil
+        treemapView.filteredSizes = nil
         treeController.resetExpansion()
         stopButton.isEnabled = true
         stopButton.title = "Stop"
@@ -624,6 +554,10 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         split.addArrangedSubview(makeKindPane())
         split.addArrangedSubview(makeTreePane())
         split.addArrangedSubview(makeTreemapPane())
+        // When the window changes size the map should take up the difference.
+        // Left to share it out, the split view squeezed this pane below what its
+        // columns need, and the last of them dropped out of sight.
+        split.setHoldingPriority(.init(260), forSubviewAt: 0)
         splitView = split
         // The divider can be dragged shut without the setting changing, so the
         // button follows the pane's real width.
@@ -707,7 +641,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
     /// shares new width out among all three panes, which leaves the kind pane
     /// wider than it was but its columns wider still, so the last one clips.
     private func layoutPanes() {
-        let kindWidth = kindPaneRequiredWidth
+        let kindWidth = kindPaneDefaultWidth
         splitView.setPosition(kindWidth, ofDividerAt: 0)
         splitView.setPosition(kindWidth + Self.treePaneInitialWidth, ofDividerAt: 1)
     }
@@ -937,9 +871,11 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         kindTable.addTableColumn(colour)
 
         let kind = NSTableColumn(identifier: .init("kind"))
-        kind.title = "Kind"
-        kind.width = 130
-        kind.minWidth = 130
+        kind.title = Facet.initial.columnTitle
+        // Wide enough for the longest category name ("Virtual Machines") as well
+        // as the file-type names.
+        kind.width = 150
+        kind.minWidth = 150
         kind.sortDescriptorPrototype = NSSortDescriptor(key: "kind", ascending: true)
         kindTable.addTableColumn(kind)
 
@@ -951,18 +887,105 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         kindTable.addTableColumn(size)
 
         let files = NSTableColumn(identifier: .init("files"))
-        files.title = "Files"
-        files.width = 66
-        files.minWidth = 66
+        files.title = "File count"
+        files.width = 78
+        files.minWidth = 78
         files.sortDescriptorPrototype = NSSortDescriptor(key: "files", ascending: false)
         kindTable.addTableColumn(files)
 
         kindTable.sortDescriptors = [NSSortDescriptor(key: "size", ascending: false)]
-        kindController = KindTableController(tableView: kindTable, palette: palette)
+        kindController = FacetTableController(tableView: kindTable, palette: palette)
         kindController.session = session
-        let pane = scrollWrapping(kindTable)
+        kindController.onSelectionChanged = { [weak self] _ in
+            self?.requestFacets(paced: false)
+        }
+        facetEngine.onResult = { [weak self] request, pass in
+            self?.applyFacetPass(request, pass)
+        }
+        let scroll = scrollWrapping(kindTable)
+
+        // Chooses what the table lists. Above the table rather than in the
+        // toolbar, because it belongs to this pane and goes when the pane does.
+        facetPopUp.removeAllItems()
+        for facet in [Facet.fileTypes, .categories] {
+            facetPopUp.addItem(withTitle: facet.title)
+            facetPopUp.lastItem?.tag = facet.rawValue
+        }
+        facetPopUp.selectItem(withTag: Facet.initial.rawValue)
+        facetPopUp.controlSize = .small
+        facetPopUp.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        facetPopUp.target = self
+        facetPopUp.action = #selector(facetChanged(_:))
+        facetPopUp.toolTip = "List the scan by file type or by storage category"
+        facetPopUp.translatesAutoresizingMaskIntoConstraints = false
+
+        let pane = NSView()
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        pane.addSubview(facetPopUp)
+        pane.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            facetPopUp.topAnchor.constraint(equalTo: pane.topAnchor, constant: 6),
+            facetPopUp.leadingAnchor.constraint(equalTo: pane.leadingAnchor, constant: 6),
+            facetPopUp.trailingAnchor.constraint(
+                lessThanOrEqualTo: pane.trailingAnchor, constant: -6),
+            scroll.topAnchor.constraint(equalTo: facetPopUp.bottomAnchor, constant: 6),
+            scroll.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
+        ])
         kindPane = pane
         return pane
+    }
+
+    @objc private func facetChanged(_ sender: NSPopUpButton) {
+        let facet = Facet(rawValue: sender.selectedTag()) ?? .fileTypes
+        // Clears the selection, which reports back through requestFacets; that
+        // also asks for the category totals when switching to Categories.
+        kindController.setFacet(facet)
+    }
+
+    /// Asks the background engine for whatever the left pane needs now: the
+    /// category totals while Categories is showing, and per-node sizes while
+    /// anything is picked.
+    ///
+    /// `paced` is for the refresh tick, which arrives ten times a second during a
+    /// scan; a user's pick or a switch of view is answered at once. Clearing the
+    /// selection needs no pass at all, so the filter comes off immediately.
+    private func requestFacets(paced: Bool) {
+        let selection = kindController.selection
+        if selection == nil, filteredSizes != nil { setFilteredSizes(nil) }
+        let wantTotals = kindController.facet == .categories
+        guard let arena = session.arena, wantTotals || selection != nil else { return }
+        facetEngine.submit(
+            FacetEngine.Request(
+                arena: arena, totals: wantTotals, selection: selection, metric: session.metric,
+                useLogical: !Preferences.shared.showPhysicalFileSize),
+            paced: paced && session.isScanning)
+    }
+
+    /// Takes a finished pass, if it still describes what is on screen.
+    private func applyFacetPass(_ request: FacetEngine.Request, _ pass: Facets.Pass) {
+        // A pass for a scan that has been replaced, or for a different size
+        // figure, would put the wrong numbers up; a newer request is on its way.
+        guard request.arena === session.arena, request.metric == session.metric,
+            request.useLogical == !Preferences.shared.showPhysicalFileSize
+        else { return }
+        if let totals = pass.totals, kindController.facet == .categories {
+            kindController.setCategoryTotals(totals)
+        }
+        if let sizes = pass.sizes, request.selection == kindController.selection {
+            setFilteredSizes(sizes)
+        }
+    }
+
+    /// Puts a filter (or none) on the size column, the tree and the map.
+    private func setFilteredSizes(_ sizes: [Int64]?) {
+        filteredSizes = sizes
+        treeController.filteredSizes = sizes
+        treeController.refresh()
+        treePane.reloadPinnedColumn()
+        treemapView.filteredSizes = sizes
+        if session.isScanning { treemapView.liveRefresh() } else { treemapView.refresh() }
     }
 
     private func makeTreePane() -> NSView {
@@ -1057,6 +1080,8 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
                     .sorted { $0.bytes > $1.bytes }.map(\.kind))
         }
         kindController.refresh()
+        // Off the main thread; the results arrive through applyFacetPass.
+        requestFacets(paced: true)
         treeController.refresh()
         if live { treemapView.liveRefresh() } else { treemapView.refresh() }
         zoomOutButton.isHidden = !treemapView.canZoomOut
@@ -1377,6 +1402,21 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         return ceil(content + spacing + 26)
     }
 
+    /// Width the pane opens at: exactly what the columns need, so every column
+    /// shows in full and none is padded out. The divider is the user's to move
+    /// from there.
+    ///
+    /// Taken from the columns' minimum widths, not their current ones. The table
+    /// stretches its last column to fill whatever room the pane has, so measuring
+    /// the current widths reads back whatever width the pane already had.
+    private var kindPaneDefaultWidth: CGFloat {
+        let columns = kindTable.tableColumns
+        guard !columns.isEmpty else { return 600 }
+        let content = columns.reduce(0) { $0 + $1.minWidth }
+        let spacing = kindTable.intercellSpacing.width * CGFloat(columns.count - 1)
+        return ceil(content + spacing + 26)
+    }
+
     private func updateSidePanelButton() {
         let visible = isKindPaneVisible
         treePane.sidePanelButton.image = visible ? Assets.sideHide : Assets.sideShow
@@ -1389,7 +1429,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         } else if Preferences.shared.showFileKindStatistics {
             // Present but dragged shut, so the setting is already on and changing
             // it would notify nothing. Restore the width directly.
-            splitView.setPosition(kindPaneRequiredWidth, ofDividerAt: 0)
+            splitView.setPosition(kindPaneDefaultWidth, ofDividerAt: 0)
             updateSidePanelButton()
         } else {
             // applyPreferences reopens it at the width its columns need.
@@ -1590,6 +1630,11 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
     /// The size to show, honouring the physical/logical setting. Only the total has
     /// both forms; the recency figures are accumulated from occupied space alone.
     func displaySize(_ arena: NodeArena, _ node: Int) -> Int64 {
+        // Under a filter every figure on screen counts only the selected content,
+        // so a folder's size agrees with the block it is drawn as.
+        if let filteredSizes {
+            return node >= 0 && node < filteredSizes.count ? filteredSizes[node] : 0
+        }
         if !Preferences.shared.showPhysicalFileSize, session.metric == .total {
             return arena.logical[node]
         }
@@ -1731,7 +1776,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         if p.showFileKindStatistics, !kindPaneWasVisible {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.splitView.setPosition(self.kindPaneRequiredWidth, ofDividerAt: 0)
+                self.splitView.setPosition(self.kindPaneDefaultWidth, ofDividerAt: 0)
                 self.updateSidePanelButton()
             }
         }

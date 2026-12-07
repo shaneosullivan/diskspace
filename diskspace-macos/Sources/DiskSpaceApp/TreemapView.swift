@@ -61,6 +61,10 @@ final class TreemapView: NSView {
     var renderOptions = TreemapOptions() {
         didSet { requestRender() }
     }
+    /// Per-node sizes for the active file-type/category filter, or nil for none.
+    /// Does not redraw by itself: the window sets it on every refresh and then
+    /// asks for a render the paced way, so a live scan is not rendered twice.
+    var filteredSizes: [Int64]?
     /// Set from settings; when off, zooming swaps the map without animating.
     var animatesZoom = true
     /// Fires after each render completes, for diagnostics.
@@ -269,7 +273,14 @@ final class TreemapView: NSView {
 
     private func requestRender() {
         guard let arena, arena.count > 0, bounds.width > 1, bounds.height > 1 else { return }
-        emptyReason = arena.size(metric, Int(zoomedNode)) > 0 ? nil : "Nothing matches \(metric.title)"
+        if let filtered = filteredSizes {
+            let root = Int(zoomedNode)
+            let shown = root >= 0 && root < filtered.count ? filtered[root] : 0
+            emptyReason = shown > 0 ? nil : "No files match the selected types"
+        } else {
+            emptyReason =
+                arena.size(metric, Int(zoomedNode)) > 0 ? nil : "Nothing matches \(metric.title)"
+        }
         let scale = window?.backingScaleFactor ?? 2
         let w = Int(bounds.width * scale)
         let h = Int(bounds.height * scale)
@@ -291,6 +302,7 @@ final class TreemapView: NSView {
         var options = renderOptions
         options.metric = metric
         options.pixelScale = Double(scale)
+        options.filteredSizes = filteredSizes
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let began = DispatchTime.now().uptimeNanoseconds

@@ -103,6 +103,11 @@ struct TreemapOptions {
     var expandPackages = false
     var pixelScale: Double = 1
     var extraBlocks: [ExtraBlock] = []
+    /// When a file-type or category filter is on, the size to draw each node at:
+    /// the bytes of only the matching leaves beneath it, indexed by node. A node
+    /// whose figure is zero drops out of the layout, so the map shows just the
+    /// selected content. Nil means no filter — draw every node at its real size.
+    var filteredSizes: [Int64]? = nil
 }
 
 enum Treemap {
@@ -228,6 +233,11 @@ enum Treemap {
     /// The figure to draw a node at, honouring the physical/logical setting.
     @inline(__always)
     static func size(_ arena: NodeArena, _ node: Int, _ options: TreemapOptions) -> Int64 {
+        // Under a filter, the figure is the matching bytes beneath this node, which
+        // already honours the metric and the physical/logical choice.
+        if let filtered = options.filteredSizes {
+            return node >= 0 && node < filtered.count ? filtered[node] : 0
+        }
         // Only the total has both forms; the recency figures are accumulated from
         // occupied space alone.
         if options.useLogicalSize, options.metric == .total { return arena.logical[node] }
