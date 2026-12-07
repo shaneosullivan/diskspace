@@ -17,3 +17,17 @@ export const siteHostname = new URL(siteUrl).hostname;
 
 /// Where the source code lives, linked from the site header.
 export const repoUrl = "https://github.com/shaneosullivan/diskspace";
+
+/// The demo video on the home page. Read by the player that embeds it and by
+/// the VideoObject structured data that describes it to search engines, so the
+/// two can never point at different videos.
+export const demoVideoId = "pmoTzIdnY5E";
+
+/// Where the app and its maker live off-site. Fed to the Organization's `sameAs`
+/// so a search engine can tie this site, the source repository and the YouTube
+/// channel together as one entity.
+export const publisherProfiles = [
+  "https://www.chofter.com",
+  "https://github.com/shaneosullivan/diskspace",
+  "https://www.youtube.com/@chofter",
+];

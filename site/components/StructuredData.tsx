@@ -4,7 +4,7 @@ import {
   platformRequirements,
   releasedPlatforms,
 } from "@/lib/releases";
-import {siteUrl} from "@/lib/site";
+import {demoVideoId, publisherProfiles, siteUrl} from "@/lib/site";
 
 /// Machine-readable descriptions of the app and the answers below it.
 ///
@@ -17,6 +17,13 @@ export default function StructuredData() {
     "@type": "Organization",
     name: "Chofter Apps",
     url: "https://www.chofter.com",
+    // The app icon doubles as the maker's mark, and is the logo a search engine
+    // shows next to the name. An absolute URL, because structured data is read
+    // far from the page it sits on.
+    logo: `${siteUrl}/app_icon.png`,
+    // The other places this maker is the same maker, so the site, the source
+    // and the channel are understood as one entity rather than three.
+    sameAs: publisherProfiles,
   };
   const free = {"@type": "Offer", price: "0", priceCurrency: "USD"};
 
@@ -56,6 +63,24 @@ export default function StructuredData() {
     publisher,
   };
 
+  // The demo that plays at the top of the page. Described here so it is eligible
+  // for a video result rather than being an opaque iframe. The thumbnail and
+  // embed URL are derived from the one video id the player also reads, so the
+  // description and the thing it describes stay the same video.
+  const video = {
+    "@context": "https://schema.org",
+    "@type": "VideoObject",
+    name: "Disk Space for Mac",
+    description:
+      "A walkthrough of Disk Space: scanning a drive, the treemap of every " +
+      "file drawn by size, and ranking folders by what arrived recently.",
+    thumbnailUrl: `https://i.ytimg.com/vi/${demoVideoId}/maxresdefault.jpg`,
+    uploadDate: "2026-08-26",
+    contentUrl: `https://www.youtube.com/watch?v=${demoVideoId}`,
+    embedUrl: `https://www.youtube-nocookie.com/embed/${demoVideoId}`,
+    publisher,
+  };
+
   const questions = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
@@ -79,6 +104,10 @@ export default function StructuredData() {
           dangerouslySetInnerHTML={{__html: JSON.stringify(application)}}
         />
       ))}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{__html: JSON.stringify(video)}}
+      />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{__html: JSON.stringify(questions)}}

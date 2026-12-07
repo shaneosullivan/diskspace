@@ -2,8 +2,7 @@
 
 import {useEffect, useRef} from "react";
 import styles from "@/app/page.module.css";
-
-const videoId = "pmoTzIdnY5E";
+import {demoVideoId as videoId} from "@/lib/site";
 
 // Muted (so it may play by itself), inline (so iOS Safari does not go
 // fullscreen). Autoplay is in the URL from the first load, not added later by
