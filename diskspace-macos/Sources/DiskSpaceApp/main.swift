@@ -982,6 +982,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         else { return }
         if let totals = pass.totals, kindController.facet == .categories {
             kindController.setCategoryTotals(totals)
+            PerfReport.shared?.categoryTotalsShown()
         }
         if let sizes = pass.sizes, request.selection == kindController.selection {
             setFilteredSizes(sizes)
