@@ -72,6 +72,8 @@ final class PerfReport {
     private let lock = NSLock()
     private var lastActive = 0.0
     private var quietSamples = 0
+    /// CPU used by the run of busy samples in progress.
+    private var burstCPU = 0.0
     private var pingOutstanding = false
     private var pingSent = 0.0
     private var stallMax = 0.0
@@ -80,6 +82,8 @@ final class PerfReport {
 
     /// 400 ms of nothing happening counts as idle.
     private static let quietNeeded = 40
+    /// A run of busy samples counts as work once it has used this much CPU.
+    private static let significantBurst = 0.005
     private static let timeout = 1800.0
 
     private static func now() -> Double {
@@ -202,9 +206,16 @@ final class PerfReport {
             // thread that has kept the last message waiting over 20 ms.
             let waiting = pingOutstanding && now - pingSent > 0.02
             if cpu - lastCPU >= 0.002 || waiting {
-                lastActive = now
+                // Only a burst that adds up to something moves the moment the
+                // app was last doing real work. A quarter of a second after
+                // almost any action AppKit spends 2-4 ms tidying up an animation,
+                // alone in an otherwise idle stretch; counted, it made a 37 ms
+                // action read as 265 ms whenever it happened to cross the line.
+                burstCPU += cpu - lastCPU
+                if burstCPU >= Self.significantBurst || waiting { lastActive = now }
                 quietSamples = 0
             } else {
+                burstCPU = 0
                 quietSamples += 1
             }
             let send = !pingOutstanding
