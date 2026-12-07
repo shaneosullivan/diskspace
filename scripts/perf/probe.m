@@ -262,6 +262,7 @@ static void step(void) {
 
 static void sampler(void) {
     double lastCPU = cpuSeconds();
+    double burstCPU = 0;
     double deadline = monoNow() + [NSProcessInfo.processInfo.environment[@"PERFPROBE_TIMEOUT"] doubleValue];
     for (;;) {
         usleep(10000);
@@ -272,9 +273,13 @@ static void sampler(void) {
         os_unfair_lock_lock(&gLock);
         BOOL waiting = gPingOutstanding && now - gPingSent > 0.02;
         if (cpu - lastCPU >= 0.002 || waiting) {
-            gLastActive = now;
+            // As PerfReport.swift: a lone few-millisecond blip is AppKit tidying
+            // up an animation, not the app working.
+            burstCPU += cpu - lastCPU;
+            if (burstCPU >= 0.005 || waiting) gLastActive = now;
             gQuietSamples = 0;
         } else {
+            burstCPU = 0;
             gQuietSamples++;
         }
         BOOL send = !gPingOutstanding;
