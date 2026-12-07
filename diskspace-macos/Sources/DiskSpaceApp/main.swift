@@ -557,6 +557,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
             name: Preferences.didChange, object: nil)
         DebugLog.announce()
         treemapView.onRendered = { [weak self] image, options in
+            PerfReport.shared?.treemapDrawn()
             guard let self, !self.session.isScanning, let arena = self.session.arena else {
                 return
             }
@@ -576,6 +577,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
 
     func show() {
         window.makeKeyAndOrderFront(nil)
+        PerfReport.shared?.windowShown()
         // Asked once at launch. The answer is cached, so opening About later
         // costs nothing and shows the same thing.
         UpdateCheck.check { [weak self] available in
@@ -1078,6 +1080,10 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         // folder keeps its slot so the delete can be undone, and counting those
         // made the folder count go up when something was deleted.
         let nodes = session.scanner.map { Int($0.liveNodeCount) } ?? arena.count
+        if let perf = PerfReport.shared, !splitView.isHidden {
+            if arena.count > 1 { perf.firstResults() }
+            if !session.isScanning { perf.scanCompleted(entries: nodes) }
+        }
         let files = Int(arena.fileCount[0])
         let bytes = arena.allocated[0]
         let counts =
@@ -1587,6 +1593,63 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         return false
     }
 
+    /// What `--perf-report` does to a finished scan, each timed from the action
+    /// until the app is idle again. Ordinary things a user does, through the same
+    /// views and methods their clicks reach. A change that adds something a user
+    /// can do to a scan should add it here, or it goes unmeasured.
+    ///
+    /// The list is run several times and the quickest of each kept, so every
+    /// action has to mean the same thing on each pass: the unnamed first entry
+    /// puts back what the previous pass changed, and the rows picked move down
+    /// one so that selecting is never re-selecting.
+    func perfInteractions(pass: Int) -> [(key: String, action: () -> Void)] {
+        var list: [(key: String, action: () -> Void)] = []
+        if pass > 0 {
+            list.append(("", { [self] in
+                kindTable.deselectAll(nil)
+                outlineView.deselectAll(nil)
+                if outlineView.numberOfRows > 1 {
+                    outlineView.collapseItem(outlineView.item(atRow: 1))
+                }
+            }))
+        }
+        return list + [
+            ("resize_redraw_ms", { [self] in
+                // Smaller, then back, then smaller: the same amount of map to
+                // redraw each time.
+                let sign: CGFloat = pass % 2 == 0 ? -1 : 1
+                var frame = window.frame
+                frame.size.width += sign * 160
+                frame.size.height += sign * 100
+                window.setFrame(frame, display: true)
+            }),
+            // Row 0 is the scanned folder; row 1 is the biggest thing in it.
+            ("expand_folder_ms", { [self] in
+                guard outlineView.numberOfRows > 1 else { return }
+                outlineView.expandItem(outlineView.item(atRow: 1))
+            }),
+            ("select_row_ms", { [self] in
+                guard outlineView.numberOfRows > 1 else { return }
+                outlineView.selectRowIndexes(
+                    IndexSet(integer: min(2 + pass, outlineView.numberOfRows - 1)),
+                    byExtendingSelection: false)
+            }),
+            ("zoom_in_ms", { [self] in
+                guard outlineView.numberOfRows > 1,
+                    let item = outlineView.item(atRow: 1) as? NSNumber
+                else { return }
+                treemapView.zoom(toNode: item.int32Value)
+            }),
+            ("zoom_out_ms", { [self] in treemapView.zoomOut() }),
+            ("select_left_row_ms", { [self] in
+                guard kindTable.numberOfRows > 0 else { return }
+                kindTable.selectRowIndexes(
+                    IndexSet(integer: min(pass, kindTable.numberOfRows - 1)),
+                    byExtendingSelection: false)
+            }),
+        ]
+    }
+
     /// The size to show, honouring the physical/logical setting. Only the total has
     /// both forms; the recency figures are accumulated from occupied space alone.
     func displaySize(_ arena: NodeArena, _ node: Int) -> Int64 {
@@ -1873,10 +1936,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // app that permits window tabbing. This app shows one scan per window and
         // has no use for tabs, so the commands only add clutter.
         NSWindow.allowsAutomaticWindowTabbing = false
+        // `--perf-report <path>` is taken out here, so what is left is the folder
+        // to scan, if one was given.
+        let launchArguments = PerfReport.configure(
+            arguments: Array(CommandLine.arguments.dropFirst()))
+        if PerfReport.shared != nil, launchArguments.isEmpty {
+            // Nothing would ever be scanned, and whoever launched this is waiting
+            // on a report that would never be written.
+            FileHandle.standardError.write(
+                Data("usage: DiskSpaceApp <folder to scan> --perf-report <output file>\n".utf8))
+            exit(2)
+        }
         let c = MainWindowController()
         controller = c
         c.show()
-        if let path = CommandLine.arguments.dropFirst().first {
+        PerfReport.shared?.interactions = { [weak c] pass in c?.perfInteractions(pass: pass) ?? [] }
+        if let path = launchArguments.first {
             c.scan(path: (path as NSString).expandingTildeInPath)
         }
     }
