@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Measures what a user of the app experiences, on the working tree against main.
+#
+# Builds the real app twice — from main, and from the working tree with its
+# uncommitted changes — then launches each on the home folder three times,
+# alternating, and prints where the working tree won, lost or stayed within
+# noise. Exits 1 if anything lost.
+#
+#   scripts/perf-compare.sh                 # three scans each of ~, vs main
+#   scripts/perf-compare.sh --root /Applications --rounds 1   # quick smoke test
+#   scripts/perf-compare.sh --base some-branch
+#
+# It is the app itself that runs, window and all. Launched with --perf-report it
+# measures itself (see PerfReport.swift) and exits when done. For a base branch
+# from before that flag existed, scripts/perf/probe.m is loaded into both sides
+# instead and watches from inside — when results appear, when the
+# status line says the scan is complete, when the app has really finished, how
+# long the window froze, and how long a few ordinary actions on the finished
+# scan take. Neither side's code is altered to be measured.
+#
+# While it runs, the app's window opens and closes once per scan and takes the
+# focus each time. Leave the machine alone: anything else heavy on the disk or
+# CPU, and anything you do to the window, lands in the numbers. A home-folder
+# run is one warm-up plus two scans per round, at a minute or more each.
+#
+# The app is started from this shell rather than with `open`, so it reads the
+# disk with the terminal's permissions on both sides. main's sources come out of
+# git with `git archive` into build/perf/, so no branch is checked out and the
+# working tree is not touched. Results are kept under build/perf/runs/.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCAN_ROOT="$HOME"
+ROUNDS=3
+BASE="main"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) SCAN_ROOT="$2"; shift 2 ;;
+    --rounds) ROUNDS="$2"; shift 2 ;;
+    --base) BASE="$2"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+WORK="$REPO/build/perf"
+RUN="$WORK/runs/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$RUN"
+
+cd "$REPO"
+git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "no such branch: $BASE" >&2; exit 2; }
+HEAD_NAME="$(git rev-parse --abbrev-ref HEAD)"
+[ -n "$(git status --porcelain -- diskspace-macos)" ] && HEAD_NAME="$HEAD_NAME + uncommitted"
+[ "$HEAD_NAME" = "$BASE" ] && HEAD_NAME="$BASE (working tree)"
+
+if pgrep -x DiskSpaceApp >/dev/null; then
+  echo "Disk Space is running. Quit it first: a second copy scanning would skew the numbers." >&2
+  exit 2
+fi
+
+# Builds the release app in a package folder and prints the path of its binary.
+build_app() {  # $1 name  $2 package folder
+  ( cd "$2" && swift build -c release --product DiskSpaceApp > "$WORK/build-$1.log" 2>&1 ) \
+    || { tail -30 "$WORK/build-$1.log" >&2; echo "could not build the app for $1" >&2; exit 2; }
+  echo "$(cd "$2" && swift build -c release --show-bin-path)/DiskSpaceApp"
+}
+
+echo "Building the app from ${BASE} and from ${HEAD_NAME}..."
+# main's sources, refreshed in place so its build folder is reused between runs.
+rm -rf "$WORK/src-base.new"; mkdir -p "$WORK/src-base.new" "$WORK/src-base/diskspace-macos"
+git archive "$BASE" diskspace-macos | tar -x -C "$WORK/src-base.new"
+rsync -a --delete --exclude .build "$WORK/src-base.new/diskspace-macos/" "$WORK/src-base/diskspace-macos/"
+rm -rf "$WORK/src-base.new"
+BASE_BIN="$(build_app base "$WORK/src-base/diskspace-macos")"
+HEAD_BIN="$(build_app head "$REPO/diskspace-macos")"
+
+# Both sides are measured the same way or the comparison means nothing. The app
+# reports on itself when launched with --perf-report; where the base is too old
+# to have that flag, both sides are watched by the probe instead.
+if grep -qs -- '--perf-report' "$WORK/src-base/diskspace-macos/Sources/DiskSpaceApp/"*.swift \
+    && grep -qs -- '--perf-report' "$REPO/diskspace-macos/Sources/DiskSpaceApp/"*.swift; then
+  MODE=flag
+  echo "Measuring with the app's own --perf-report on both sides."
+else
+  MODE=probe
+  echo "Measuring with the probe on both sides: ${BASE} has no --perf-report yet."
+  clang -dynamiclib -fobjc-arc -O2 -framework AppKit "$REPO/scripts/perf/probe.m" \
+    -o "$WORK/perfprobe.dylib"
+fi
+
+run_one() {  # $1 side  $2 label for the file
+  local bin="$BASE_BIN"
+  [ "$1" = head ] && bin="$HEAD_BIN"
+  # The app writes its report and exits; that exit is what is waited for. The
+  # app gives up by itself after 30 minutes, and the guard below is for an app
+  # too stuck to do even that.
+  if [ "$MODE" = flag ]; then
+    "$bin" "$SCAN_ROOT" --perf-report "$RUN/$2.json" > "$RUN/$2.log" 2>&1 &
+  else
+    PERFPROBE_OUT="$RUN/$2.json" PERFPROBE_TIMEOUT=1800 \
+      DYLD_INSERT_LIBRARIES="$WORK/perfprobe.dylib" "$bin" "$SCAN_ROOT" > "$RUN/$2.log" 2>&1 &
+  fi
+  local app=$!
+  ( sleep 2100; kill -9 "$app" 2>/dev/null ) &
+  local guard=$!
+  wait "$app" || true
+  kill "$guard" 2>/dev/null || true
+  wait "$guard" 2>/dev/null || true
+  [ -s "$RUN/$2.json" ] || { echo "the app produced no results for $2 (see $RUN/$2.log)" >&2; exit 2; }
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("  %-12s finished in %.2fs, %s entries%s" % (sys.argv[2], r.get("results_ready_s", 0), format(int(r.get("entries", 0)), ","), "  TIMED OUT" if r.get("timed_out") else ""))' \
+    "$RUN/$2.json" "$2"
+}
+
+echo "Scanning $SCAN_ROOT in the app: one warm-up, then $ROUNDS of each."
+run_one base warmup
+round=1
+while [ "$round" -le "$ROUNDS" ]; do
+  # Alternate which side goes first, so drift over the run does not favour one.
+  if [ $((round % 2)) -eq 1 ]; then
+    run_one base "base-$round"; run_one head "head-$round"
+  else
+    run_one head "head-$round"; run_one base "base-$round"
+  fi
+  round=$((round + 1))
+done
+
+echo
+python3 "$REPO/scripts/perf/analyze.py" "$RUN" "$BASE" "$HEAD_NAME" | tee "$RUN/report.txt"
+status=${PIPESTATUS[0]}
+echo
+echo "Results kept in $RUN"
+exit "$status"
