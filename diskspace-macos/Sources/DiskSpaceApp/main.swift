@@ -969,7 +969,8 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         facetEngine.submit(
             FacetEngine.Request(
                 arena: arena, totals: wantTotals, selection: selection, metric: session.metric,
-                useLogical: !Preferences.shared.showPhysicalFileSize),
+                useLogical: !Preferences.shared.showPhysicalFileSize,
+                appendOnly: session.treeIsAppendOnly),
             paced: paced && session.isScanning)
     }
 

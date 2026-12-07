@@ -11,6 +11,11 @@ final class ScanSession {
     private(set) var arena: NodeArena?
     private(set) var rootPath: String = ""
     private(set) var isScanning = false
+    /// True while nothing has been taken out of the current tree: no folder
+    /// refreshed, nothing deleted. A first scan only ever adds entries, which is
+    /// what lets the category totals be kept as running sums instead of being
+    /// re-added from the whole tree on every refresh.
+    private(set) var treeIsAppendOnly = true
     private(set) var result: ScanResult?
     /// True once a scan was stopped part way, so the UI can say so rather than
     /// present a partial tree as a finished one.
@@ -98,6 +103,7 @@ final class ScanSession {
         let scanner = TreeScanner(options: opts)
         self.scanner = scanner
         self.arena = scanner.arena
+        treeIsAppendOnly = true
         isScanning = true
         result = nil
         wasStopped = false
@@ -147,6 +153,7 @@ final class ScanSession {
     /// up at zero rather than keeping figures nothing on disk supports.
     func refresh(node: Int32) {
         guard !isScanning, let scanner else { return }
+        treeIsAppendOnly = false
         DebugLog.line("refresh node \(node)")
         startedAt = Date()
         isScanning = true
@@ -209,6 +216,7 @@ final class ScanSession {
     /// to the trash. The row stays, at zero.
     func remove(node: Int32) {
         guard !isScanning, let scanner else { return }
+        treeIsAppendOnly = false
         scanner.remove(node: node)
         generation &+= 1
         onRefresh?()

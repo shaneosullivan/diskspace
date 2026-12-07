@@ -203,6 +203,55 @@ final class FacetTests: XCTestCase {
         XCTAssertEqual(FileCategory.forFile(named: "archive.tar.gz"), .archives)
     }
 
+    /// On a tree that has only been added to, the index's running totals stand
+    /// in for a walk. They have to say exactly what the walk says, for every
+    /// figure the window can show — including a hard-linked file, which the
+    /// scanner counts once.
+    func testRunningTotalsEqualAWalk() throws {
+        let root = try TemporaryTree.make([
+            "a/one.jpg": "12345",
+            "a/node_modules/lib/index.js": "1234567",
+            "b/Caches/blob.bin": "123",
+            "b/dist/app.js": "12",
+            "b/notes.txt": "1",
+            "Tool.app/Contents/Info.plist": "123456",
+        ])
+        defer { TemporaryTree.remove(root) }
+        try FileManager.default.linkItem(
+            at: root.appendingPathComponent("a/one.jpg"),
+            to: root.appendingPathComponent("b/same.jpg"))
+
+        // Kept up to date through a live scan, as the app's is.
+        var options = ScanOptions()
+        options.workers = 4
+        let scanner = TreeScanner(options: options)
+        let index = CategoryIndex(arena: scanner.arena)
+        let finished = DispatchSemaphore(value: 0)
+        Thread {
+            _ = scanner.scan(root: root.path)
+            finished.signal()
+        }.start()
+        while finished.wait(timeout: .now()) == .timedOut { index.update() }
+
+        let arena = scanner.arena
+        for metric in SizeMetric.allCases {
+            for logical in [false, true] {
+                let running = Facets.pass(
+                    arena, index: index, totals: true, selection: nil, metric: metric,
+                    useLogical: logical, appendOnly: true
+                ).totals ?? []
+                let walked = Facets.pass(
+                    arena, index: CategoryIndex(arena: arena), totals: true, selection: nil,
+                    metric: metric, useLogical: logical
+                ).totals ?? []
+                XCTAssertFalse(walked.isEmpty)
+                XCTAssertEqual(running.map(\.category), walked.map(\.category))
+                XCTAssertEqual(running.map(\.bytes), walked.map(\.bytes), "\(metric) logical \(logical)")
+                XCTAssertEqual(running.map(\.count), walked.map(\.count))
+            }
+        }
+    }
+
     // MARK: - Build outputs
 
     /// One example from each family of tool the category is meant to catch.

@@ -330,6 +330,48 @@ public final class CategoryIndex {
     private var forced: [UInt8] = []
     private static let none: UInt8 = 0xFF
 
+    /// Running totals per category over every file classified so far: a row of
+    /// bytes for each figure the window can show, and the file counts.
+    ///
+    /// A file's figures are written once, before it is published, and never
+    /// change, so adding them as each file is classified gives the same totals as
+    /// walking the tree — for the cost of the new files alone, where a walk
+    /// costs the whole tree every time. On a twelve-million-entry scan that was
+    /// the difference between twenty-odd seconds of CPU and a fraction of one.
+    ///
+    /// They are exact only while the tree has only ever been added to. A folder
+    /// refresh or a delete takes entries out without this index hearing of it,
+    /// and from then on the totals have to come from a walk: see `Facets.pass`.
+    private var sums = [[Int64]](
+        repeating: [Int64](repeating: 0, count: FileCategory.allCases.count),
+        count: Figure.allCases.count)
+    private var fileCounts = [Int](repeating: 0, count: FileCategory.allCases.count)
+
+    private enum Figure: Int, CaseIterable {
+        case allocated, logical, lastMonth, lastSixMonths, sinceLastScan
+
+        /// The figure `Facets.leafSize` reads for this metric and setting.
+        init(metric: SizeMetric, useLogical: Bool) {
+            switch metric {
+            case .total: self = useLogical ? .logical : .allocated
+            case .addedLastMonth: self = .lastMonth
+            case .addedLastSixMonths: self = .lastSixMonths
+            case .addedSinceLastScan: self = .sinceLastScan
+            }
+        }
+    }
+
+    /// The running totals, in the shape a walk reports them. Only for a tree
+    /// that has never had anything taken out of it.
+    public func runningTotals(
+        metric: SizeMetric, useLogical: Bool
+    ) -> [(category: FileCategory, bytes: Int64, count: Int)] {
+        let row = sums[Figure(metric: metric, useLogical: useLogical).rawValue]
+        return FileCategory.allCases.compactMap {
+            fileCounts[$0.rawValue] > 0 ? ($0, row[$0.rawValue], fileCounts[$0.rawValue]) : nil
+        }
+    }
+
     public init(arena: NodeArena) {
         self.arena = arena
     }
@@ -392,12 +434,23 @@ public final class CategoryIndex {
                 f = inherited
             }
             forced.append(f)
+            let category: UInt8
             if f != Self.none {
-                categories.append(f)
+                category = f
             } else if isDir {
-                categories.append(other)
+                category = other
             } else {
-                categories.append(UInt8(FileCategory.forFile(nameBytes: name).rawValue))
+                category = UInt8(FileCategory.forFile(nameBytes: name).rawValue)
+            }
+            categories.append(category)
+            if !isDir, arena.flags[i] & NodeFlags.isRemoved == 0 {
+                let c = Int(category)
+                sums[Figure.allocated.rawValue][c] += arena.allocated[i]
+                sums[Figure.logical.rawValue][c] += arena.logical[i]
+                sums[Figure.lastMonth.rawValue][c] += arena.addedLastMonth[i]
+                sums[Figure.lastSixMonths.rawValue][c] += arena.addedLastSixMonths[i]
+                sums[Figure.sinceLastScan.rawValue][c] += arena.addedSinceLastScan[i]
+                fileCounts[c] += 1
             }
         }
         return n
@@ -443,9 +496,16 @@ public enum Facets {
     /// Everything is bounded by one node count, taken from `index` when there is
     /// one. A live scan keeps publishing, so a child range is clipped to that count
     /// rather than to whatever has been published by the time it is reached.
+    ///
+    /// `appendOnly` says nothing has ever been taken out of this tree — no folder
+    /// refreshed, nothing deleted — which is true for the whole of a first scan.
+    /// Then the category totals are the index's running ones and, unless sizes
+    /// are wanted too, there is no walk at all: the pass costs only the entries
+    /// published since the last one.
     public static func pass(
         _ arena: NodeArena, index: CategoryIndex?, totals wantTotals: Bool,
-        selection: FacetSelection?, metric: SizeMetric, useLogical: Bool
+        selection: FacetSelection?, metric: SizeMetric, useLogical: Bool,
+        appendOnly: Bool = false
     ) -> Pass {
         let needsCategories: Bool = {
             if wantTotals { return true }
@@ -466,6 +526,10 @@ public enum Facets {
         guard n > 0 else {
             if wantTotals { result.totals = [] }
             if selection != nil { result.sizes = [] }
+            return result
+        }
+        if wantTotals, appendOnly, selection == nil, let index {
+            result.totals = index.runningTotals(metric: metric, useLogical: useLogical)
             return result
         }
 

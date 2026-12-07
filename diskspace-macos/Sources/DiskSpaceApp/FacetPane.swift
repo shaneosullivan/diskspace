@@ -276,6 +276,8 @@ final class FacetEngine {
         let selection: FacetSelection?
         let metric: SizeMetric
         let useLogical: Bool
+        /// Nothing has been taken out of the tree, so running totals are exact.
+        let appendOnly: Bool
     }
 
     /// Called on the main thread with each finished pass and the request it
@@ -344,7 +346,7 @@ final class FacetEngine {
             let pass = Facets.pass(
                 request.arena, index: needsIndex ? self.index : nil, totals: request.totals,
                 selection: request.selection, metric: request.metric,
-                useLogical: request.useLogical)
+                useLogical: request.useLogical, appendOnly: request.appendOnly)
             DebugLog.line(
                 String(
                     format: "facet pass: %d nodes, totals %@, filter %@, %.0f ms",
