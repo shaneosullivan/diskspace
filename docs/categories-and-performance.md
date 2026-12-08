@@ -38,6 +38,21 @@ that night — so each row compares two sides measured in the same run.
 | Slowest refresh on the main thread with Categories showing, first version | 7,738 ms | 10.8 ms |
 | Final treemap redrawn after "Scan complete" | about half of runs | every run |
 
+Where it ended up: `categories-pane`, with the Categories view on by default
+and everything above merged, against `main` with the same fixes but no
+Categories view. No metric lost.
+
+| | `main` | `categories-pane` |
+|---|---|---|
+| Status says "Scan complete" | 45.5 s | 45.3 s |
+| Everything finished, app idle | 45.6 s | 45.4 s |
+| Category totals shown | — | 45.3 s |
+| CPU time | 659 s | 664 s |
+| Peak memory | 1,657 MB | 1,659 MB |
+| Window frozen during the scan | 0.14 s | 0.26 s (one run of three had a second 100 ms freeze) |
+| Resize, open a folder, select a row, zoom | | all the same |
+| Select a row in the left pane | does nothing | 130 ms to filter the list and the map |
+
 Three bugs were found by measuring rather than by reading:
 
 - **A crash.** Filtering by category during a live scan read the tree's size
