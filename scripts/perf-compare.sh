@@ -9,6 +9,11 @@
 #   scripts/perf-compare.sh                 # three scans each of ~, vs main
 #   scripts/perf-compare.sh --root /Applications --rounds 1   # quick smoke test
 #   scripts/perf-compare.sh --base some-branch
+#   scripts/perf-compare.sh --base-dir /path/to/another/checkout   (Linux)
+#
+# On a Mac this measures the Mac app; on Linux, the Linux one (diskspace-linux,
+# built with CMake), the same way and with the same analysis. Windows has its
+# own script, scripts/perf-compare.ps1, because it has its own shell.
 #
 # It is the app itself that runs, window and all. Launched with --perf-report it
 # measures itself (see PerfReport.swift) and exits when done. For a base branch
@@ -33,11 +38,16 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCAN_ROOT="$HOME"
 ROUNDS=3
 BASE="main"
+BASE_DIR=""
+PLATFORM="$(uname -s)"
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) SCAN_ROOT="$2"; shift 2 ;;
     --rounds) ROUNDS="$2"; shift 2 ;;
     --base) BASE="$2"; shift 2 ;;
+    # A source tree to use as the base instead of a branch: for comparing with
+    # work that is not committed anywhere.
+    --base-dir) BASE_DIR="$(cd "$2" && pwd)"; BASE="$(basename "$2")"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -47,15 +57,57 @@ RUN="$WORK/runs/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$RUN"
 
 cd "$REPO"
-git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "no such branch: $BASE" >&2; exit 2; }
+[ -n "$BASE_DIR" ] || git rev-parse --verify --quiet "$BASE" >/dev/null   || { echo "no such branch: $BASE" >&2; exit 2; }
 HEAD_NAME="$(git rev-parse --abbrev-ref HEAD)"
-[ -n "$(git status --porcelain -- diskspace-macos)" ] && HEAD_NAME="$HEAD_NAME + uncommitted"
+if [ "$PLATFORM" = Linux ]; then
+  SOURCES="diskspace-linux core cli"
+  APP_PROCESS=diskspace
+else
+  SOURCES="diskspace-macos"
+  APP_PROCESS=DiskSpaceApp
+fi
+# shellcheck disable=SC2086
+[ -n "$(git status --porcelain -- $SOURCES)" ] && HEAD_NAME="$HEAD_NAME + uncommitted"
 [ "$HEAD_NAME" = "$BASE" ] && HEAD_NAME="$BASE (working tree)"
 
-if pgrep -x DiskSpaceApp >/dev/null; then
+if pgrep -x "$APP_PROCESS" >/dev/null; then
   echo "Disk Space is running. Quit it first: a second copy scanning would skew the numbers." >&2
   exit 2
 fi
+
+if [ "$PLATFORM" = Linux ]; then
+  # ---- Linux: the X11 app, built with CMake -----------------------------------
+  [ -n "${DISPLAY:-}" ] || { echo "DISPLAY is not set: the app needs an X display to open its window on." >&2; exit 2; }
+
+  # Configures and builds one source tree and prints the path of its binary.
+  build_linux() {  # $1 name  $2 repository root to build from
+    cmake -S "$2/diskspace-linux" -B "$WORK/build-$1" -DCMAKE_BUILD_TYPE=Release > "$WORK/build-$1.log" 2>&1       && cmake --build "$WORK/build-$1" --target diskspace -j >> "$WORK/build-$1.log" 2>&1       || { tail -30 "$WORK/build-$1.log" >&2; echo "could not build the app for $1" >&2; exit 2; }
+    echo "$WORK/build-$1/diskspace"
+  }
+
+  echo "Building the app from ${BASE} and from ${HEAD_NAME}..."
+  if [ -n "$BASE_DIR" ]; then
+    BASE_SRC="$BASE_DIR"
+  else
+    # The base's sources out of git, without checking anything out. The icon
+    # comes too: the build compiles it in.
+    BASE_SRC="$WORK/src-base"
+    rm -rf "$BASE_SRC"; mkdir -p "$BASE_SRC"
+    git archive "$BASE" diskspace-linux core cli assets/images | tar -x -C "$BASE_SRC"
+  fi
+  BASE_BIN="$(build_linux base "$BASE_SRC")"
+  HEAD_BIN="$(build_linux head "$REPO")"
+
+  # Both sides are measured the same way or the comparison means nothing, and
+  # here the only way is the app's own report: there is no probe to fall back on.
+  for tree in "$BASE_SRC" "$REPO"; do
+    grep -qs -- '--perf-report' "$tree/diskspace-linux/src/app/main.cpp"       || { echo "$tree has no --perf-report: it is from before the Linux app could measure itself, and cannot be a side of this comparison." >&2; exit 2; }
+  done
+  MODE=flag
+  echo "Measuring with the app's own --perf-report on both sides."
+else
+# ---- macOS: the Swift app ------------------------------------------------------
+[ -z "$BASE_DIR" ] || { echo "--base-dir is not supported on macOS; use --base with a branch." >&2; exit 2; }
 
 # Builds the release app in a package folder and prints the path of its binary.
 build_app() {  # $1 name  $2 package folder
@@ -86,6 +138,7 @@ else
   clang -dynamiclib -fobjc-arc -O2 -framework AppKit "$REPO/scripts/perf/probe.m" \
     -o "$WORK/perfprobe.dylib"
 fi
+fi  # platform
 
 run_one() {  # $1 side  $2 label for the file
   local bin="$BASE_BIN"

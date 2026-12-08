@@ -261,6 +261,9 @@ public:
     /// puts the right icon in the task bar.
     void setClass(const char* instance, const char* className);
     void setMinimumSize(int width, int height);
+    /// Ask for a new size, as a user dragging the frame would. The window
+    /// manager has the last word, and the answer arrives as a resize event.
+    void resize(int width, int height);
 
     int width() const { return width_; }
     int height() const { return height_; }

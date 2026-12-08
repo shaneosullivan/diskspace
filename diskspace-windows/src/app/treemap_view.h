@@ -28,6 +28,9 @@ public:
     void setMetric(SizeMetric metric);
     void setOptions(const TreemapOptions& options);
     void setPalette(KindPalette* palette) { palette_ = palette; }
+    /// The left pane's filter, or null for none: see TreemapOptions::filteredSizes.
+    /// `renderNow` is false during a scan, when the next paced tick will draw it.
+    void setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes, bool renderNow);
 
     /// Redraw now: settings changed, the metric changed, or a scan finished.
     void refresh();
@@ -47,6 +50,8 @@ public:
 
     /// Called when a block is clicked, with the node it stands for.
     std::function<void(int32_t)> onSelect;
+    /// Called each time a finished render arrives and is about to be shown.
+    std::function<void()> onRendered;
     /// Called when the view zooms, so the window can update its buttons.
     std::function<void()> onZoomChanged;
     /// Supplies the two lines of the hover tooltip. Return false for no tooltip.

@@ -143,6 +143,7 @@ ScanResult TreeScanner::rescan(int32_t node) {
     // The old children are about to be orphaned and re-walked into fresh slots.
     // The abandoned ones keep their place in the arena but are no longer part of
     // the tree, so they count as gone; the folder itself stays and is re-walked.
+    appendOnly_.store(false, std::memory_order_release);
     removedNodes_ += countSubtree(node) - 1;
     discardSubtree(node);
     walk(node);
@@ -178,6 +179,7 @@ int64_t TreeScanner::countSubtree(int32_t node) const {
 }
 
 TreeScanner::Removal TreeScanner::remove(int32_t node) {
+    appendOnly_.store(false, std::memory_order_release);
     Removal token;
     token.node = node;
     token.childStart = arena_.childStart[size_t(uint32_t(node))];

@@ -29,6 +29,9 @@ set(SHARED_SOURCES
   ${SHARED_DIR}/tree_scanner.cpp
   ${SHARED_DIR}/json.cpp
   ${SHARED_DIR}/pending_deletes.cpp
+  ${SHARED_DIR}/perf_report.cpp
+  ${SHARED_DIR}/facets.cpp
+  ${SHARED_DIR}/facet_engine.cpp
 )
 
 # What only this platform has.
@@ -55,6 +58,12 @@ target_compile_definitions(diskspace_core PUBLIC _GNU_SOURCE)
 # on and which nothing else would notice going wrong.
 add_executable(test-reversibility tests/reversibility.cpp)
 target_link_libraries(test-reversibility PRIVATE diskspace_core)
+
+# The category classification and the filtered sizes built on it, ported from
+# the Mac app's FacetTests.swift. Shared code under test, so the same file is
+# built by the Windows batch file too.
+add_executable(test-facets ${SHARED_DIR}/tests/facets_test.cpp)
+target_link_libraries(test-facets PRIVATE diskspace_core)
 
 add_executable(diskscan ${CLI_DIR}/diskscan.cpp)
 # For product.h, so `diskscan --version` answers with the same number the

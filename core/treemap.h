@@ -7,6 +7,7 @@
 #endif
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -111,6 +112,16 @@ struct TreemapOptions {
     /// Show the length of file contents rather than the space occupied on disk.
     bool useLogicalSize = false;
     std::vector<ExtraBlock> extraBlocks;
+    /// When the left pane has something picked: the bytes of the matching files
+    /// beneath each node, indexed by node (Facets::pass makes it). Every size the
+    /// layout reads comes from here instead of the arena, so an entry holding
+    /// none of what is picked has no area and drops out of the map by itself. A
+    /// node past the end - published since the pass - counts as zero until the
+    /// next pass catches up. Null is no filter.
+    ///
+    /// Shared and never written after it is made, which is what lets a render on
+    /// another thread keep reading it while the window moves on to a newer one.
+    std::shared_ptr<const std::vector<int64_t>> filteredSizes;
 };
 
 /// A rendered treemap: the pixels to blit, plus a parallel buffer holding the
@@ -164,7 +175,7 @@ void layout(const std::vector<std::pair<int32_t, double>>& items, const RectD& b
 /// A colour for a directory we cannot recurse into. Follows the largest child
 /// down until it reaches a file, so a collapsed folder takes on the colour of
 /// whatever dominates it rather than rendering as an anonymous block.
-int16_t representativeKind(const NodeArena& arena, int32_t node, SizeMetric metric);
+int16_t representativeKind(const NodeArena& arena, int32_t node, const TreemapOptions& options);
 
 /// Fills the pixel buffer and the id buffer in a single pass.
 TreemapImage render(const NodeArena& arena, int32_t root, int width, int height,

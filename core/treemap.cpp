@@ -350,6 +350,10 @@ uint32_t KindPalette::colour(int16_t kind) const {
 namespace Treemap {
 
 int64_t sizeOf(const NodeArena& arena, size_t node, const TreemapOptions& options) {
+    if (options.filteredSizes) {
+        const std::vector<int64_t>& filtered = *options.filteredSizes;
+        return node < filtered.size() ? filtered[node] : 0;
+    }
     // Only the total has both forms; the recency figures are accumulated from
     // occupied space alone.
     if (options.useLogicalSize && options.metric == SizeMetric::Total) return arena.logical[node];
@@ -420,7 +424,7 @@ void layout(const std::vector<std::pair<int32_t, double>>& source, const RectD& 
     }
 }
 
-int16_t representativeKind(const NodeArena& arena, int32_t node, SizeMetric metric) {
+int16_t representativeKind(const NodeArena& arena, int32_t node, const TreemapOptions& options) {
     size_t current = size_t(uint32_t(node));
     int steps = 0;
     // Both the descent and the fan-out are capped so this stays cheap enough to
@@ -434,7 +438,9 @@ int16_t representativeKind(const NodeArena& arena, int32_t node, SizeMetric metr
         for (size_t c = kids.begin; c < kids.end; ++c) {
             if (scanned >= 256) break;
             ++scanned;
-            int64_t v = arena.size(metric, c);
+            // By the figure the map is drawn in, so that under a filter a
+            // collapsed folder takes the colour of what matched inside it.
+            int64_t v = sizeOf(arena, c, options);
             if (v > bestValue) {
                 bestValue = v;
                 best = c;
@@ -476,7 +482,7 @@ TreemapImage render(const NodeArena& arena, int32_t root, int width, int height,
         }
         int16_t kind = arena.kind[size_t(uint32_t(cell.node))];
         if (kind == FileKind::Directory) {
-            kind = representativeKind(arena, cell.node, options.metric);
+            kind = representativeKind(arena, cell.node, options);
         }
         // A folder is always shown as its contents. If even the representative
         // lookup found nothing, fall back to a normal colour rather than painting

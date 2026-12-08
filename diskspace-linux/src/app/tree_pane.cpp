@@ -20,6 +20,57 @@ void TreePane::setArena(const NodeArena* arena) {
     rebuild();
 }
 
+void TreePane::setBounds(const ui::Rect& bounds, int headerHeight) {
+    outer_ = bounds;
+    const int header = std::clamp(headerHeight, 0, bounds.height);
+    header_ = ui::Rect{bounds.x, bounds.y, bounds.width, header};
+    bounds_ = ui::Rect{bounds.x, bounds.y + header, bounds.width, bounds.height - header};
+}
+
+void TreePane::collapseToRoot() {
+    expanded_.clear();
+    expanded_.insert(root_);
+    pendingReveal_ = -1;
+    pendingAnchor_ = -1;
+    scrollbar_.setOffset(0);
+    rebuild();
+    redraw();
+}
+
+ui::Rect TreePane::collapseButton() const {
+    const int side = std::max(0, header_.height - 6);
+    return ui::Rect{header_.x + 5, header_.y + (header_.height - side) / 2, side, side};
+}
+
+void TreePane::drawHeader(ui::Canvas& canvas, const Context& context) {
+    if (header_.height <= 0) return;
+    const Theme& theme = context.theme;
+    canvas.fill(header_, theme.well);
+    canvas.fill(ui::Rect{header_.x, header_.bottom() - 1, header_.width, 1}, theme.border);
+
+    // The collapse button: a box with a minus in it, the sign a tree uses for
+    // "close this", drawn rather than loaded so it is sharp at any scale.
+    const ui::Rect button = collapseButton();
+    if (button.contains(context.pointer.x, context.pointer.y)) {
+        canvas.fill(button, theme.surfaceHover);
+    }
+    const int glyph = std::max(9, (button.height * 6 / 10) | 1);
+    const ui::Rect box{button.x + (button.width - glyph) / 2,
+                       button.y + (button.height - glyph) / 2, glyph, glyph};
+    canvas.frame(box, theme.dimText);
+    canvas.fill(ui::Rect{box.x + 2, box.y + glyph / 2, glyph - 4, 1}, theme.dimText);
+
+    const int textRight = scrollbar_.visible() ? Scrollbar::kWidth : 0;
+    const int nameLeft = button.right() + 8;
+    canvas.textIn(ui::Rect{nameLeft, header_.y,
+                           std::max(0, header_.right() - nameLeft - context.metrics.sizeColumn),
+                           header_.height},
+                  "Name", context.fonts.small, theme.dimText);
+    canvas.textIn(ui::Rect{header_.right() - context.metrics.sizeColumn - textRight, header_.y,
+                           context.metrics.sizeColumn - 10, header_.height},
+                  "Size", context.fonts.small, theme.dimText, ui::Align::Right);
+}
+
 void TreePane::setPalette(const KindPalette* palette) { palette_ = palette; }
 
 void TreePane::setRoot(int32_t node) {
@@ -37,6 +88,12 @@ void TreePane::setMetric(SizeMetric metric) {
 void TreePane::setUseLogicalSize(bool logical) {
     useLogicalSize_ = logical;
     rebuild();
+}
+
+void TreePane::setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes) {
+    if (sizes == filter_) return;
+    filter_ = std::move(sizes);
+    refresh();
 }
 
 void TreePane::refresh() {
@@ -86,6 +143,9 @@ void TreePane::keepAnchorInView(int rowHeight) {
 int64_t TreePane::sizeOf(int32_t node) const {
     if (!arena_) return 0;
     const size_t i = size_t(uint32_t(node));
+    // A node published since the pass that made the filter counts as nothing
+    // until the next pass catches up.
+    if (filter_) return i < filter_->size() ? (*filter_)[i] : 0;
     if (useLogicalSize_ && metric_ == SizeMetric::Total) return arena_->logical[i];
     return arena_->size(metric_, i);
 }
@@ -122,6 +182,9 @@ void TreePane::appendRows(int32_t node, int depth) {
         // Nothing with no bytes at all, unless it is a folder that might still
         // fill up - a scan in progress would otherwise flicker rows in and out.
         if (entry.first == 0 && !arena_->isDirectory(child)) continue;
+        // Under a filter a folder with none of what is picked goes too: the list
+        // is then where the picked files are, and nothing else.
+        if (filter_ && entry.first <= 0) continue;
         appendRows(entry.second, depth + 1);
     }
 }
@@ -151,7 +214,10 @@ void TreePane::rebuild() {
 void TreePane::draw(ui::Canvas& canvas, const Context& context) {
     const Theme& theme = context.theme;
     canvas.fill(bounds_, theme.well);
-    if (!arena_) return;
+    if (!arena_) {
+        drawHeader(canvas, context);
+        return;
+    }
 
     const int rowHeight = context.metrics.rowHeight;
     const int content = int(rows_.size()) * rowHeight;
@@ -236,6 +302,8 @@ void TreePane::draw(ui::Canvas& canvas, const Context& context) {
 
     canvas.popClip();
     scrollbar_.draw(canvas, theme, context.pointer);
+    // After the scrollbar's geometry is settled, which the titles line up with.
+    drawHeader(canvas, context);
 }
 
 int TreePane::rowAt(int y, const Context& context) const {
@@ -305,6 +373,10 @@ void TreePane::toggle(int32_t node) {
 }
 
 bool TreePane::mousePress(int x, int y, int button, int clicks, const Context& context) {
+    if (header_.contains(x, y)) {
+        if (button == 1 && collapseButton().contains(x, y)) collapseToRoot();
+        return true;
+    }
     if (!bounds_.contains(x, y)) return false;
     if (scrollbar_.press(x, y)) {
         redraw();
@@ -427,6 +499,27 @@ bool TreePane::key(unsigned long keysym, const Context& context) {
         default:
             return false;
     }
+}
+
+void TreePane::setExpanded(int32_t node, bool expanded) {
+    if (node < 0 || (expanded_.count(node) != 0) == expanded) return;
+    toggle(node);
+    redraw();
+}
+
+void TreePane::selectRow(int row) {
+    const int32_t node = nodeAtRow(row);
+    if (node < 0) return;
+    selectOnly(node);
+    redraw();
+    if (onSelected) onSelected(node);
+}
+
+void TreePane::clearSelection() {
+    selection_.clear();
+    selected_ = -1;
+    anchor_ = -1;
+    redraw();
 }
 
 void TreePane::selectNode(int32_t node) {

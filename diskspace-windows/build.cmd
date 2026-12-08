@@ -6,6 +6,7 @@ rem
 rem   build.cmd            release
 rem   build.cmd debug      debug, with the address sanitiser available
 rem   build.cmd cli        only the command-line tool, which is the fast loop
+rem   build.cmd test       only the tests of the shared core, as test-facets.exe
 rem
 rem No project file and no CMake on purpose: the whole thing is two dozen
 rem translation units, and a batch file that anyone can read beats a build system
@@ -76,6 +77,7 @@ set OUT=%ROOT%build
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%OUT%\cli" mkdir "%OUT%\cli"
 if not exist "%OUT%\app" mkdir "%OUT%\app"
+if not exist "%OUT%\test" mkdir "%OUT%\test"
 
 set COMMON=/nologo /std:c++20 /EHsc /W4 /wd4100 /wd4127 /wd4201 /utf-8 /I "%SHARED%" /I "%ROOT%src\app" /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX
 if /i "%MODE%"=="debug" (
@@ -100,6 +102,9 @@ set CORE=^
  "%SHARED%\queues.cpp" ^
  "%SHARED%\json.cpp" ^
  "%SHARED%\pending_deletes.cpp" ^
+ "%SHARED%\perf_report.cpp" ^
+ "%SHARED%\facets.cpp" ^
+ "%SHARED%\facet_engine.cpp" ^
  "%SHARED%\tree_scanner.cpp" ^
  "%ROOT%src\core\tree_scanner_win.cpp" ^
  "%ROOT%src\core\mft_scanner.cpp" ^
@@ -120,6 +125,12 @@ set APP=^
  "%ROOT%src\app\panels.cpp" ^
  "%ROOT%src\app\ui_common.cpp" ^
  "%ROOT%src\app\scan_session.cpp"
+
+if /i not "%MODE%"=="test" goto :notTest
+echo building test-facets.exe
+cl %FLAGS% /Fo"%OUT%\test\\" /Fe"%OUT%\test-facets.exe" %CORE% "%SHARED%\tests\facets_test.cpp" /link %LINKFLAGS% /SUBSYSTEM:CONSOLE || exit /b 1
+goto :done
+:notTest
 
 echo building diskscan.exe (%MODE%)
 cl %FLAGS% /Fo"%OUT%\cli\\" /Fe"%OUT%\diskscan.exe" %CORE% "%ROOT%..\cli\diskscan.cpp" /link %LINKFLAGS% /SUBSYSTEM:CONSOLE || exit /b 1

@@ -94,6 +94,19 @@ void TreePane::setMetric(SizeMetric metric) {
 
 void TreePane::setGeneration(int generation) { generation_ = generation; }
 
+void TreePane::setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes) {
+    if (sizes == filter_) return;
+    filter_ = std::move(sizes);
+    // The order is by a different figure now.
+    sortedCache_.clear();
+}
+
+int64_t TreePane::orderingSize(int32_t node) const {
+    const size_t index = size_t(uint32_t(node));
+    if (filter_) return index < filter_->size() ? (*filter_)[index] : 0;
+    return arena_->size(metric_, index);
+}
+
 void TreePane::setSizeColumnTitle(const std::wstring& title) {
     sizeTitle_ = title;
     InvalidateRect(window_, nullptr, FALSE);
@@ -124,11 +137,8 @@ const std::vector<int32_t>& TreePane::sortedChildren(int32_t node) {
         auto range = arena_->children(size_t(uint32_t(node)));
         kids.reserve(range.size());
         for (size_t c = range.begin; c < range.end; ++c) kids.push_back(int32_t(c));
-        const NodeArena* arena = arena_;
-        SizeMetric metric = metric_;
-        std::sort(kids.begin(), kids.end(), [arena, metric](int32_t a, int32_t b) {
-            return arena->size(metric, size_t(uint32_t(a))) >
-                   arena->size(metric, size_t(uint32_t(b)));
+        std::sort(kids.begin(), kids.end(), [this](int32_t a, int32_t b) {
+            return orderingSize(a) > orderingSize(b);
         });
     }
     return sortedCache_.emplace(node, std::move(kids)).first->second;
@@ -141,6 +151,9 @@ void TreePane::appendRows(int32_t node, int depth) {
         // Deleted, or waiting in the pending list. Either way it is gone as far
         // as this list is concerned; undoing puts the row straight back.
         if ((arena_->flags[index] & diskscan::NodeFlags::IsRemoved) != 0) continue;
+        // Sorted largest first, so the first row with none of what is picked is
+        // followed only by more of the same.
+        if (filter_ && orderingSize(child) <= 0) break;
         bool expandable = arena_->isDirectory(index) && !arena_->children(index).empty();
         rows_.push_back({child, depth, expandable});
         if (expandable && expanded_.count(child)) appendRows(child, depth + 1);
@@ -245,6 +258,17 @@ void TreePane::toggleExpansion(int32_t node) {
         expanded_.insert(node);
     }
     refresh();
+}
+
+void TreePane::setExpanded(int32_t node, bool expanded) {
+    if ((expanded_.count(node) != 0) != expanded) toggleExpansion(node);
+}
+
+void TreePane::clearSelection() {
+    selection_.clear();
+    selected_ = -1;
+    anchor_ = -1;
+    InvalidateRect(window_, nullptr, FALSE);
 }
 
 void TreePane::reveal(int32_t target) {
