@@ -40,6 +40,15 @@ export type AlternativeDownload = {
 export const releases: Record<Platform, Array<ReleaseRecord>> = {
   mac: [
     {
+      version: "1.2.1",
+      date: "2026-12-09",
+      description:
+        "Clicking a selected category or file type again now deselects it.",
+      url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.0%2FDiskSpace-1.2.1.dmg?alt=media&token=dec959c3-8da9-44af-b3b1-19b08d8a2456",
+      sha256:
+        "e6b48df95285fecd221941e1e9f58d42369dbf8a9d4ef49018bdd228e96eefbd",
+    },
+    {
       version: "1.2.0",
       date: "2026-12-09",
       description:
