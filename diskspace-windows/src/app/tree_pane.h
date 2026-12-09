@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -36,6 +37,11 @@ public:
     void setSizeColumnTitle(const std::wstring& title);
     /// Supplies the figure to display, honouring the physical/logical setting.
     std::function<int64_t(size_t node)> displaySize;
+    /// When the left pane has something picked: the bytes of the matching files
+    /// beneath each node (see TreemapOptions::filteredSizes). The list is then
+    /// ordered by that figure and a row holding none of it is left out, so what
+    /// remains is where the picked files are. Null is no filter.
+    void setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes);
 
     void refresh();
     /// Collapses everything back to the root row, which is then reopened on the
@@ -50,6 +56,18 @@ public:
     /// Every selected row, which is usually just the one. Actions that can work
     /// on several - deleting, most obviously - use this.
     const std::unordered_set<int32_t>& selection() const { return selection_; }
+
+    /// The rows on screen, for anything that has to drive the list without a
+    /// pointer - the performance report, which opens and selects rows as a user
+    /// would. -1 past the end.
+    int rowCount() const { return int(rows_.size()); }
+    int32_t nodeAtRow(int row) const {
+        return row >= 0 && row < int(rows_.size()) ? rows_[size_t(row)].node : -1;
+    }
+    void setExpanded(int32_t node, bool expanded);
+    /// Selects the row, as a click on it would, telling `onSelect`.
+    void selectRow(int row) { select(row, true); }
+    void clearSelection();
 
     std::function<void(int32_t)> onSelect;
     /// Fired for the two buttons that live in the header row.
@@ -97,6 +115,8 @@ private:
     /// as the ends of the list allow.
     void keepAnchorInView(int32_t node, int offset);
     void toggleExpansion(int32_t node);
+    /// The figure rows are ordered by: the filtered one when there is a filter.
+    int64_t orderingSize(int32_t node) const;
     std::wstring nameOf(size_t node) const;
     /// Widest name currently on screen, for the horizontal scroll range.
     int contentWidth(HDC dc);
@@ -107,6 +127,7 @@ private:
     std::wstring rootLabel_;
     std::wstring sizeTitle_ = L"Size";
     SizeMetric metric_ = SizeMetric::Total;
+    std::shared_ptr<const std::vector<int64_t>> filter_;
 
     std::vector<Row> rows_;
     std::unordered_set<int32_t> expanded_;
@@ -121,6 +142,8 @@ private:
     int scrollY_ = 0;
     int scrollX_ = 0;
     int contentWidth_ = 0;
+    /// Takes out of the selection every row the filter has just hidden.
+    void dropHiddenFromSelection();
     int32_t selected_ = -1;
     /// Where a shift-click measures from: the last row picked without shift.
     int32_t anchor_ = -1;

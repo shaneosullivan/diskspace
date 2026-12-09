@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 
+#include "perf_report.h"
 #include "product.h"
 #include "window.h"
 #include "x11.h"
@@ -67,7 +68,9 @@ void printUsage() {
     std::printf("usage: diskspace [path]\n");
     std::printf("  path    a folder to scan at once, instead of the chooser\n\n");
     std::printf("  --capture FILE        draw one frame to a PPM file and exit\n");
-    std::printf("  --capture-after SEC   how long to wait first (default 1)\n\n");
+    std::printf("  --capture-after SEC   how long to wait first (default 1)\n");
+    std::printf("  --perf-report FILE    scan, time a few actions, write the figures\n");
+    std::printf("                        as JSON and exit (scripts/perf-compare.sh)\n\n");
     std::printf("Environment:\n");
     std::printf("  DISKSPACE_THEME=light|dark   override the desktop's setting\n");
 }
@@ -96,14 +99,21 @@ int main(int argc, char** argv) {
             captureAfter = std::atof(argv[++i]);
             continue;
         }
+        if (argument == "--perf-report" && i + 1 < argc) {
+            diskscan::PerfReport::configure(argv[++i]);
+            continue;
+        }
         if (!argument.empty() && argument[0] != '-') startPath = argument;
     }
+    // A measured run is a window of its own, like a capture: it is not handed
+    // to an instance already running, and takes no handoffs itself.
+    const bool standalone = !capturePath.empty() || diskscan::PerfReport::shared() != nullptr;
 
     // A second launch hands its argument to the first and stops, so opening a
     // folder from a file manager twice does not leave two windows behind. Not
     // when a picture was asked for: that is a fresh window every time, or the
     // screenshot would be of whatever was already on screen.
-    if (capturePath.empty() && handOffToRunningInstance(startPath)) return 0;
+    if (!standalone && handOffToRunningInstance(startPath)) return 0;
 
     ui::Display* display = ui::Display::open();
     if (!display) {
@@ -124,7 +134,7 @@ int main(int argc, char** argv) {
     // somewhere to put it. Not claimed by a run that is only taking a picture,
     // which should neither steal the handoff from a real instance nor be handed
     // anything itself.
-    if (capturePath.empty()) {
+    if (!standalone) {
         XSetSelectionOwner(display->xdisplay(),
                            XInternAtom(display->xdisplay(), kInstanceSelection, False),
                            window->window().handle(), CurrentTime);

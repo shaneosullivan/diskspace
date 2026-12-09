@@ -50,6 +50,7 @@ void TreemapArea::renderIfNeeded() {
     renderedWidth_ = width;
     renderedHeight_ = height;
     dirty_ = false;
+    if (onRendered) onRendered();
 }
 
 void TreemapArea::draw(ui::Canvas& canvas, const Context& context) {

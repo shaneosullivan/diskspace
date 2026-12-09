@@ -137,6 +137,16 @@ public:
     /// file count from `count()` makes the folder count rise when a file is
     /// deleted, which is how this came to exist.
     int64_t liveNodeCount() const { return int64_t(arena_.count()) - removedNodes_; }
+
+    /// True while nothing has ever been taken out of this tree: no folder
+    /// rescanned, nothing removed. That is the whole of a first scan, and it is
+    /// what lets a reader keep running totals of its own as nodes are published
+    /// instead of walking the tree - a node's own figures are written once,
+    /// before it is published, and nothing published is ever withdrawn. `rescan`
+    /// and `remove` end it, for good: orphaned nodes stay in the arena, and from
+    /// then on only a walk down from the root sees the tree as it is. See
+    /// CategoryIndex in facets.h.
+    bool treeIsAppendOnly() const { return appendOnly_.load(std::memory_order_acquire); }
     const ScanOptions& options() const { return options_; }
 
     ScanResult scan(const NameString& root);
@@ -250,6 +260,8 @@ private:
     ScanOptions options_;
     /// How many entries `remove` has taken out and `restore` has not put back.
     int64_t removedNodes_ = 0;
+    /// Read from the interface's threads while a rescan runs on another.
+    std::atomic<bool> appendOnly_{true};
 
     /// Entries in the subtree rooted at `node`, itself included, skipping
     /// anything already removed - its slots are counted against `removedNodes_`

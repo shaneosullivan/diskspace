@@ -1,13 +1,16 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "folder_chooser.h"
+#include "facet_engine.h"
 #include "icon.h"
 #include "pending_deletes.h"
 #include "pending_pane.h"
+#include "perf_report.h"
 #include "kind_pane.h"
 #include "platform.h"
 #include "preferences_window.h"
@@ -110,7 +113,16 @@ private:
     void onScanProgress();
     void onScanFinished();
     void onPreferencesChanged();
-    void refreshViews();
+    /// `live` is the scan's own tick, which paces what it asks of the engine.
+    void refreshViews(bool live = false);
+    /// Asks the engine for whatever the left pane needs now - category totals,
+    /// filtered sizes - unless exactly that has been asked for already.
+    void requestFacets(bool live);
+    void applyFacets(diskscan::FacetEngine::Result& result);
+    /// Puts a filter on the list and the map, or takes it off for null.
+    void applyFilter(std::shared_ptr<const std::vector<int64_t>> sizes);
+    /// The figure on show for a node: of the matching files alone under a filter.
+    int64_t displaySize(size_t node) const;
     void applyOptions();
     void setMetric(diskscan::SizeMetric metric);
 
@@ -143,6 +155,8 @@ private:
     std::vector<ExtraBlock> extraBlocks() const;
     std::string statusText() const;
     void redraw() { window_.invalidate(); }
+    /// The actions the performance report times on a finished scan.
+    std::vector<diskscan::PerfReport::Action> perfInteractions(int pass);
 
     ui::Display* display_ = nullptr;
     ui::Window window_;
@@ -212,6 +226,33 @@ private:
     int draggingSplit_ = 0;
     ui::Rect outerSplitBounds_;
     ui::Rect innerSplitBounds_;
+
+    /// Everything a pass depends on. A request is only sent when this differs
+    /// from the last one sent, so a refresh that changes nothing costs nothing.
+    struct FacetStamp {
+        uint64_t scan = 0;
+        size_t nodes = 0;
+        int64_t liveNodes = 0;
+        bool appendOnly = true;
+        bool wantTotals = false;
+        diskscan::SizeMetric metric = diskscan::SizeMetric::Total;
+        bool useLogical = false;
+        diskscan::FacetSelection selection;
+        bool operator==(const FacetStamp& o) const {
+            return scan == o.scan && nodes == o.nodes && liveNodes == o.liveNodes &&
+                   appendOnly == o.appendOnly && wantTotals == o.wantTotals &&
+                   metric == o.metric && useLogical == o.useLogical && selection == o.selection;
+        }
+    };
+    /// Which scan this is, so a pass that outlives its scan can be told apart.
+    uint64_t scanSerial_ = 0;
+    FacetStamp facetStamp_;
+    bool facetStampValid_ = false;
+    std::chrono::steady_clock::time_point lastFacetRequest_{};
+    /// The filtered sizes on show, or null. Shared with the list and the map.
+    std::shared_ptr<const std::vector<int64_t>> filter_;
+    /// Last, so it is destroyed first: its thread reads the scan's arena.
+    std::unique_ptr<diskscan::FacetEngine> facets_;
 };
 
 }  // namespace app

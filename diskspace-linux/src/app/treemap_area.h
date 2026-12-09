@@ -48,6 +48,8 @@ public:
     /// Secondary click. The node is -1 when the click landed on nothing.
     std::function<void(int32_t, int, int)> onContextMenu;
     std::function<void()> onNeedsRedraw;
+    /// Called each time the map has been rendered afresh.
+    std::function<void()> onRendered;
 
 private:
     void renderIfNeeded();

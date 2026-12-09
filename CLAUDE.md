@@ -20,8 +20,24 @@ One test asks the machine it runs on about its own File Provider domains and
 skips itself where there are none, so a green run on a Mac with no cloud storage
 configured has checked slightly less than it looks.
 
-The Windows and Linux front ends have no equivalent, and neither can be built on
-a Mac.
+The Windows and Linux front ends cannot be built on a Mac. What they share in
+`core/` has one test program, for the categories and the left pane's filter
+(`core/tests/facets_test.cpp`, a port of the Mac's `FacetTests.swift`):
+
+```
+diskspace-windows\build.cmd test        &&  build\test-facets.exe
+cmake --build build/linux --target test-facets  &&  build/linux/test-facets
+```
+
+## Measuring performance
+
+All three apps take `--perf-report <file>` and write the same JSON, so
+`scripts/perf/analyze.py` reads any of them. `scripts/perf-compare.sh` runs the
+comparison on a Mac or on Linux, `scripts/perf-compare.ps1` on Windows; both
+alternate a base build and the working tree and print a verdict per figure.
+`-BaseDir` / `--base-dir` names a source tree to use as the base when the git
+base has no harness in it. Nothing else should be compiling or scanning while
+one runs: the scan is the whole machine's disk cache and most of its cores.
 
 ## Verifying a Mac release
 

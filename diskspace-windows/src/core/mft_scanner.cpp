@@ -676,10 +676,25 @@ ScanResult TreeScanner::runMft(const std::wstring& root, int64_t startTicks, boo
             arena_.fileCount[idx] = isDirectory ? 0 : 1;
             arena_.childStart[idx] = 0;
             arena_.childCount[idx] = 0;
-            arena_.addedTime[idx] = table.created[child];
+            // The recency figures go in here, with everything else the entry
+            // owns, and not in a sweep afterwards: a reader keeping running
+            // totals adds an entry's figures the moment it is published, and
+            // has no way to hear that they were filled in later.
+            const uint32_t created = table.created[child];
+            const int64_t ownBytes = table.allocated[child];
+            arena_.addedTime[idx] = created;
             arena_.addedLastMonth[idx] = 0;
             arena_.addedLastSixMonths[idx] = 0;
             arena_.addedSinceLastScan[idx] = 0;
+            if (created > 0) {
+                if (created >= options_.cutoffLastSixMonths) {
+                    arena_.addedLastSixMonths[idx] = ownBytes;
+                    if (created >= options_.cutoffLastMonth) arena_.addedLastMonth[idx] = ownBytes;
+                }
+                if (options_.hasSinceLastScan && created >= options_.cutoffSinceLastScan) {
+                    arena_.addedSinceLastScan[idx] = ownBytes;
+                }
+            }
 
             if (isDirectory) {
                 queue.push_back({child, uint32_t(idx)});
@@ -692,21 +707,11 @@ ScanResult TreeScanner::runMft(const std::wstring& root, int64_t startTicks, boo
         arena_.publish();
     }
 
-    // ---- Own figures, then one reverse sweep to roll them up ----
+    // ---- The per-kind totals, then one reverse sweep to roll figures up ----
     const size_t nodeCount = arena_.uncheckedCount();
     for (size_t i = 1; i < nodeCount; ++i) {
         int64_t bytes = arena_.allocated[i];
-        uint32_t created = arena_.addedTime[i];
-        if (created > 0) {
-            ++timestampedTotal_;
-            if (created >= options_.cutoffLastSixMonths) {
-                arena_.addedLastSixMonths[i] = bytes;
-                if (created >= options_.cutoffLastMonth) arena_.addedLastMonth[i] = bytes;
-            }
-            if (options_.hasSinceLastScan && created >= options_.cutoffSinceLastScan) {
-                arena_.addedSinceLastScan[i] = bytes;
-            }
-        }
+        if (arena_.addedTime[i] > 0) ++timestampedTotal_;
         if (!arena_.isDirectory(i)) {
             size_t k = size_t(arena_.kind[i]);
             kindBytes_[k] += bytes;

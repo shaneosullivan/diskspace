@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <unordered_set>
 #include <vector>
 
@@ -27,14 +28,26 @@ using diskscan::SizeMetric;
 /// ever touched.
 class TreePane {
 public:
-    void setBounds(const ui::Rect& bounds) { bounds_ = bounds; }
-    const ui::Rect& bounds() const { return bounds_; }
+    /// The whole pane. A strip `headerHeight` tall at the top holds the column
+    /// titles and the collapse button; the rows have what is left.
+    void setBounds(const ui::Rect& bounds, int headerHeight);
+    const ui::Rect& bounds() const { return outer_; }
+
+    /// Closes every folder but the root, so the list is the root's own children
+    /// again: the way back from a list opened ten levels deep. The button in the
+    /// header does this.
+    void collapseToRoot();
 
     void setArena(const NodeArena* arena);
     void setPalette(const KindPalette* palette);
     void setRoot(int32_t node);
     void setMetric(SizeMetric metric);
     void setUseLogicalSize(bool logical);
+    /// When the left pane has something picked: the bytes of the matching files
+    /// beneath each node (see TreemapOptions::filteredSizes). Every figure in the
+    /// list is then that one, the order follows it, and a row holding none of
+    /// what is picked is left out. Null is no filter.
+    void setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes);
 
     /// Rebuild the visible rows from the arena. Called on every scan tick.
     void refresh();
@@ -46,6 +59,18 @@ public:
     /// Every selected row, which is usually just the one. Actions that can work
     /// on several - deleting, most obviously - use this.
     const std::unordered_set<int32_t>& selection() const { return selection_; }
+
+    /// The rows on screen, for anything that has to drive the list without a
+    /// pointer - the performance report, which opens and selects rows as a user
+    /// would. -1 past the end.
+    int rowCount() const { return int(rows_.size()); }
+    int32_t nodeAtRow(int row) const {
+        return row >= 0 && row < int(rows_.size()) ? rows_[size_t(row)].node : -1;
+    }
+    void setExpanded(int32_t node, bool expanded);
+    /// Selects the row, as a click on it would, telling `onSelected`.
+    void selectRow(int row);
+    void clearSelection();
 
     /// Expand from the root down to `node` so it can be shown, then select it.
     void revealNode(int32_t node);
@@ -81,6 +106,8 @@ private:
     /// Index of the row at window coordinate `y`, or -1.
     int rowAt(int y, const Context& context) const;
     void toggle(int32_t node);
+    /// Takes out of the selection every row the filter has just hidden.
+    void dropHiddenFromSelection();
     /// Select from the anchor to `node`, taking only rows that sit beside the
     /// anchor: same parent, same depth. A range that swept up whatever happened
     /// to be expanded in between would select things the user cannot see the
@@ -92,6 +119,12 @@ private:
         if (onNeedsRedraw) onNeedsRedraw();
     }
 
+    void drawHeader(ui::Canvas& canvas, const Context& context);
+    ui::Rect collapseButton() const;
+
+    ui::Rect outer_;
+    ui::Rect header_;
+    /// Where the rows are drawn: the pane less its header.
     ui::Rect bounds_;
     Scrollbar scrollbar_;
 
@@ -130,6 +163,7 @@ private:
     int pendingAnchorScroll_ = 0;
     SizeMetric metric_ = SizeMetric::Total;
     bool useLogicalSize_ = false;
+    std::shared_ptr<const std::vector<int64_t>> filter_;
 };
 
 }  // namespace app

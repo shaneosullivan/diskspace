@@ -81,9 +81,19 @@ void TreemapView::setMetric(SizeMetric metric) {
 
 void TreemapView::setOptions(const TreemapOptions& options) {
     SizeMetric metric = options_.metric;
+    auto filtered = options_.filteredSizes;
     options_ = options;
     options_.metric = metric;
+    // The filter is the left pane's, not a setting, and outlives a settings change.
+    options_.filteredSizes = std::move(filtered);
     refresh();
+}
+
+void TreemapView::setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes,
+                                   bool renderNow) {
+    if (sizes == options_.filteredSizes) return;
+    options_.filteredSizes = std::move(sizes);
+    if (renderNow) refresh();
 }
 
 void TreemapView::refresh() { requestRender(); }
@@ -219,6 +229,7 @@ void TreemapView::onRenderComplete(TreemapImage* image, double milliseconds) {
     hoveredCell_ = -1;
     recordRenderCost(milliseconds / 1000.0);
     InvalidateRect(window_, nullptr, FALSE);
+    if (onRendered) onRendered();
     if (renderQueued_) requestRender();
 }
 
@@ -306,6 +317,14 @@ void TreemapView::paint(HDC target) {
     }
 
     blitPixels(dc, current_->pixels.data(), current_->width, current_->height, client);
+
+    // A filter that matches nothing here leaves a map with no blocks in it,
+    // which without a word of explanation looks like a failure to draw.
+    if (options_.filteredSizes && current_->cells.empty()) {
+        ui::drawText(dc, L"Nothing here matches what is picked on the left", client,
+                     ui::theme().secondaryText, ui::font(window_, ui::FontRole::Body),
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 
     auto toRect = [&](const RectD& r) {
         RectD v = viewRect(r);

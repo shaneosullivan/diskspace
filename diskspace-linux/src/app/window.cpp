@@ -7,6 +7,7 @@
 
 #include "file_kind.h"
 #include "format.h"
+#include "perf_report.h"
 #include "preferences.h"
 #include "product.h"
 #include "shell.h"
@@ -35,7 +36,10 @@ constexpr int kSplitterWidth = 6;
 }  // namespace
 
 MainWindow::MainWindow(ui::Display* display) : display_(display), window_(display) {}
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() {
+    // Its thread posts to the window and reads the scan; both outlive it this way.
+    facets_.reset();
+}
 
 bool MainWindow::create() {
     context_.theme = Theme::detect();
@@ -102,13 +106,36 @@ bool MainWindow::create() {
             if (size_t(uint32_t(node)) < arena.count()) {
                 const NameString path = arena.path(size_t(uint32_t(node)));
                 hoverText_ = displayName(path.c_str(), path.size()) + "   " +
-                             humanBytes(arena.size(options_.metric, size_t(uint32_t(node))));
+                             humanBytes(displaySize(size_t(uint32_t(node))));
             }
         }
         redraw();
     };
 
-    kinds_.onSelected = [this](int16_t) { redraw(); };
+    // The engine's thread hands each finished pass to this one and returns.
+    facets_ = std::make_unique<diskscan::FacetEngine>(
+        [this](std::shared_ptr<diskscan::FacetEngine::Result> result) {
+            window_.post([this, result] { applyFacets(*result); });
+        });
+    kinds_.onSelectionChanged = [this] {
+        // Nothing picked needs no pass: the filter comes off at once.
+        if (kinds_.selection().empty()) applyFilter(nullptr);
+        requestFacets(false);
+        redraw();
+    };
+    kinds_.onModeMenu = [this](int x, int y) {
+        menuTarget_ = -1;
+        const bool categories = kinds_.mode() == KindPane::Mode::Categories;
+        menu_.open(
+            {
+                {"Categories", true, categories, true,
+                 [this] { kinds_.setMode(KindPane::Mode::Categories); }},
+                {"File types", true, !categories, true,
+                 [this] { kinds_.setMode(KindPane::Mode::FileTypes); }},
+            },
+            x, y);
+        redraw();
+    };
 
     chooser_.onChosen = [this](const std::string& path) { scanPath(path); };
 
@@ -149,14 +176,61 @@ bool MainWindow::create() {
             {{"OK", false, nullptr}});
     };
 
+    map_.onRendered = [] {
+        if (auto* perf = diskscan::PerfReport::shared()) perf->treemapDrawn();
+    };
+
     volumes_ = diskscan::mountedVolumes();
-    checkForUpdates();
+    // Not on a measured run: a request to the network is noise in the figures.
+    if (!diskscan::PerfReport::shared()) checkForUpdates();
     return true;
 }
 
 void MainWindow::run() {
     window_.show();
+    if (auto* perf = diskscan::PerfReport::shared()) {
+        perf->start([this](std::function<void()> work) { window_.post(std::move(work)); });
+        perf->interactions = [this](int pass) { return perfInteractions(pass); };
+        perf->windowShown();
+    }
     window_.run();
+}
+
+// MARK: - Performance report
+
+/// What the report does to a finished scan, each timed until the app is idle
+/// again. They run three times and the quickest of each is kept, so every action
+/// has to mean the same thing on each pass: the unnamed first entry puts back
+/// what the previous pass changed, and the row picked moves down one so that
+/// selecting is never re-selecting.
+///
+/// A change that adds something a user can do to a scan should add it here, or
+/// it goes unmeasured.
+std::vector<diskscan::PerfReport::Action> MainWindow::perfInteractions(int pass) {
+    std::vector<diskscan::PerfReport::Action> list;
+    if (pass > 0) {
+        list.emplace_back("", [this] {
+            tree_.clearSelection();
+            map_.setSelected(-1);
+            // Row 0 is the scanned folder; row 1 is the biggest thing in it.
+            tree_.setExpanded(tree_.nodeAtRow(1), false);
+            kinds_.clickRow(-1);
+        });
+    }
+    list.emplace_back("resize_redraw_ms", [this, pass] {
+        // Smaller, then back, then smaller: the same amount of map to redraw
+        // each time.
+        const int sign = pass % 2 == 0 ? -1 : 1;
+        window_.resize(window_.width() + sign * 160, window_.height() + sign * 100);
+    });
+    list.emplace_back("expand_folder_ms", [this] { tree_.setExpanded(tree_.nodeAtRow(1), true); });
+    list.emplace_back("select_row_ms", [this, pass] {
+        if (tree_.rowCount() > 1) tree_.selectRow(std::min(2 + pass, tree_.rowCount() - 1));
+    });
+    list.emplace_back("zoom_in_ms", [this] { zoomTo(tree_.nodeAtRow(1)); });
+    list.emplace_back("zoom_out_ms", [this] { zoomOut(); });
+    list.emplace_back("select_left_row_ms", [this, pass] { kinds_.clickRow(pass); });
+    return list;
 }
 
 // MARK: - Painting
@@ -429,19 +503,21 @@ void MainWindow::layoutResults(const ui::Rect& outer) {
     }
 
     if (!showKinds) {
-        tree_.setBounds(listSide);
+        tree_.setBounds(listSide, context_.metrics.rowHeight);
         kinds_.setBounds(ui::Rect{});
         innerSplitBounds_ = ui::Rect{};
     } else if (horizontal) {
         const int split = std::clamp(innerSplit_, 200, std::max(200, listSide.width - 200));
-        tree_.setBounds(ui::Rect{listSide.x, listSide.y, split, listSide.height});
+        tree_.setBounds(ui::Rect{listSide.x, listSide.y, split, listSide.height},
+                        context_.metrics.rowHeight);
         kinds_.setBounds(ui::Rect{listSide.x + split + kSplitterWidth, listSide.y,
                                   listSide.width - split - kSplitterWidth, listSide.height});
         innerSplitBounds_ =
             ui::Rect{listSide.x + split, listSide.y, kSplitterWidth, listSide.height};
     } else {
         const int split = std::clamp(innerSplit_, 120, std::max(120, listSide.height - 120));
-        tree_.setBounds(ui::Rect{listSide.x, listSide.y, listSide.width, split});
+        tree_.setBounds(ui::Rect{listSide.x, listSide.y, listSide.width, split},
+                        context_.metrics.rowHeight);
         kinds_.setBounds(ui::Rect{listSide.x, listSide.y + split + kSplitterWidth, listSide.width,
                                   listSide.height - split - kSplitterWidth});
         innerSplitBounds_ = ui::Rect{listSide.x, listSide.y + split, listSide.width,
@@ -1121,6 +1197,11 @@ void MainWindow::showWelcome() {
     // be publishing into views no one can reach. Stopped rather than left to
     // finish, which is what the macOS and Windows builds do for the same reason.
     scan_.stop();
+    // The engine's thread may be part way through this scan's arena.
+    facets_->setScanner(nullptr);
+    ++scanSerial_;
+    facetStampValid_ = false;
+    applyFilter(nullptr);
 
     // The panes let go of the arena before anything else. They hold a bare
     // pointer into the scanner, and the next scan replaces the whole object.
@@ -1159,7 +1240,15 @@ void MainWindow::scanPath(const NameString& path) {
 
     applyTitle();
 
+    // Before the scanner it is reading is replaced.
+    facets_->setScanner(nullptr);
+    ++scanSerial_;
+    facetStampValid_ = false;
+    lastFacetRequest_ = {};
+    applyFilter(nullptr);
+
     scan_.start(path);
+    facets_->setScanner(scan_.scanner());
 
     // Pointed at the new scan's arena, which is a different object from the last
     // one - the panes would otherwise be reading freed memory.
@@ -1177,8 +1266,11 @@ void MainWindow::scanPath(const NameString& path) {
 }
 
 void MainWindow::onScanProgress() {
-    refreshViews();
+    refreshViews(true);
     redraw();
+    if (auto* perf = diskscan::PerfReport::shared()) {
+        if (scan_.scanner() && scan_.scanner()->arena().count() > 0) perf->firstResults();
+    }
 }
 
 void MainWindow::onScanFinished() {
@@ -1186,14 +1278,102 @@ void MainWindow::onScanFinished() {
     // and the blocks drawn beside the map are sized from it.
     if (!shownRoot_.empty()) haveVolume_ = diskscan::volumeInfoForPath(shownRoot_, &volume_);
     applyOptions();
+    // The figures a finished scan settles on are asked for once more, even when
+    // the last pass of the scan happened to cover everything: one cheap pass,
+    // and "totals shown" then always follows "complete".
+    facetStampValid_ = false;
     refreshViews();
+    redraw();
+    if (auto* perf = diskscan::PerfReport::shared()) {
+        if (scan_.scanner()) perf->scanCompleted(scan_.scanner()->liveNodeCount());
+    }
+}
+
+// MARK: - Categories and filtering
+
+int64_t MainWindow::displaySize(size_t node) const {
+    if (!scan_.scanner()) return 0;
+    const diskscan::NodeArena& arena = scan_.scanner()->arena();
+    if (node >= arena.count()) return 0;
+    if (filter_) return node < filter_->size() ? (*filter_)[node] : 0;
+    if (options_.useLogicalSize && options_.metric == SizeMetric::Total) return arena.logical[node];
+    return arena.size(options_.metric, node);
+}
+
+void MainWindow::requestFacets(bool live) {
+    const diskscan::TreeScanner* scanner = scan_.scanner();
+    if (!scanner || !facets_ || !showingResults_) return;
+
+    FacetStamp stamp;
+    stamp.scan = scanSerial_;
+    stamp.selection = kinds_.selection();
+    // The totals are only for the list of categories, and only when it is on
+    // screen. The file-type list has its figures from the scanner already.
+    stamp.wantTotals = Preferences::shared().showFileKinds() &&
+                       kinds_.mode() == KindPane::Mode::Categories;
+    if (!stamp.wantTotals && stamp.selection.empty()) {
+        // Nothing to ask for, and nothing asked: the last request is forgotten,
+        // or picking the same row again would look like a repeat of it and be
+        // dropped, leaving the row highlighted over an unfiltered list.
+        facetStampValid_ = false;
+        return;
+    }
+    stamp.nodes = scanner->arena().count();
+    stamp.liveNodes = scanner->liveNodeCount();
+    stamp.appendOnly = scanner->treeIsAppendOnly();
+    stamp.metric = options_.metric;
+    stamp.useLogical = options_.useLogicalSize;
+    if (facetStampValid_ && stamp == facetStamp_) return;
+
+    // Twice a second reads as live; any more is work nobody can see.
+    const auto now = std::chrono::steady_clock::now();
+    if (live && now - lastFacetRequest_ < std::chrono::milliseconds(500)) return;
+    lastFacetRequest_ = now;
+    facetStamp_ = stamp;
+    facetStampValid_ = true;
+
+    diskscan::FacetEngine::Request request;
+    request.scan = stamp.scan;
+    request.wantTotals = stamp.wantTotals;
+    request.selection = stamp.selection;
+    request.metric = stamp.metric;
+    request.useLogical = stamp.useLogical;
+    facets_->request(request);
+}
+
+void MainWindow::applyFacets(diskscan::FacetEngine::Result& result) {
+    // Asked of a scan, or in a measure, that the window has since left.
+    const diskscan::FacetEngine::Request& request = result.request;
+    if (request.scan != scanSerial_ || request.metric != options_.metric ||
+        request.useLogical != options_.useLogicalSize) {
+        return;
+    }
+    if (result.pass.hasTotals) {
+        kinds_.setCategoryTotals(std::move(result.pass.totals));
+        if (auto* perf = diskscan::PerfReport::shared()) perf->categoryTotalsShown();
+    }
+    // Sizes for a selection that has changed since are for the wrong files; the
+    // pass for what is picked now is already on its way.
+    if (result.pass.hasSizes && request.selection == kinds_.selection()) {
+        applyFilter(std::make_shared<const std::vector<int64_t>>(std::move(result.pass.sizes)));
+    }
     redraw();
 }
 
-void MainWindow::refreshViews() {
+void MainWindow::applyFilter(std::shared_ptr<const std::vector<int64_t>> sizes) {
+    if (!sizes && !filter_) return;
+    filter_ = std::move(sizes);
+    tree_.setFilteredSizes(filter_);
+    options_.filteredSizes = filter_;
+    map_.setOptions(options_);
+    redraw();
+}
+
+void MainWindow::refreshViews(bool live) {
     if (!scan_.scanner()) return;
 
     kinds_.refresh();
+    requestFacets(live);
     // The palette hands its most distinct hues to whatever fills the most space,
     // so it has to be told the ranking before either pane draws with it. The kind
     // table's rows are already in that order under its default sort; asked for

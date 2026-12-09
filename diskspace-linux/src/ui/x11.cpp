@@ -590,6 +590,12 @@ void Window::setClass(const char* instance, const char* className) {
     XSetClassHint(display_->xdisplay(), window_, &hint);
 }
 
+void Window::resize(int width, int height) {
+    if (!window_ || width <= 0 || height <= 0) return;
+    XResizeWindow(display_->xdisplay(), window_, unsigned(width), unsigned(height));
+    XFlush(display_->xdisplay());
+}
+
 void Window::setMinimumSize(int width, int height) {
     if (!window_) return;
     XSizeHints hints{};

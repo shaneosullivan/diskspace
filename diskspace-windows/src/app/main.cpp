@@ -11,7 +11,9 @@
 #include <memory>
 #include <string>
 
+#include "../core/facet_engine.h"
 #include "../core/file_kind.h"
+#include "../core/perf_report.h"
 #include "../core/win_util.h"
 #include "kind_pane.h"
 #include "panels.h"
@@ -48,6 +50,19 @@ constexpr int kTreePaneWidth = 360;
 /// scanning; this one runs whenever something is counting down.
 constexpr UINT_PTR kPendingTimerId = 2;
 
+/// Work the performance report wants run on this thread: `lParam` is a
+/// heap-allocated std::function, owned by whoever handles the message. Posted
+/// rather than timed, so it is answered as soon as the message loop comes round
+/// and how late that is says how long the window was frozen.
+constexpr UINT kPerfMessage = WM_APP + 40;
+
+/// A finished pass from the facet engine: `lParam` is a heap-allocated
+/// shared_ptr to the result, owned by whoever handles the message.
+constexpr UINT kFacetMessage = WM_APP + 41;
+/// How often the left pane's figures are asked for while a scan is running.
+/// Twice a second reads as live; any more is work nobody can see.
+constexpr ULONGLONG kFacetLiveIntervalMs = 500;
+
 /// Sentinel ids for the two blocks that are not nodes in the tree.
 constexpr int32_t kFreeSpaceId = -2;
 constexpr int32_t kOtherSpaceId = -3;
@@ -57,6 +72,10 @@ public:
     void run(const std::wstring& initialPath);
 
 private:
+    /// The actions the performance report times on a finished scan.
+    std::vector<diskscan::PerfReport::Action> perfInteractions(int pass);
+    void perfSelectLeftRow(int row);
+
     static LRESULT CALLBACK proc(HWND window, UINT message, WPARAM w, LPARAM l);
     LRESULT handle(UINT message, WPARAM w, LPARAM l);
 
@@ -73,6 +92,13 @@ private:
     std::vector<ExtraBlock> extraBlocks() const;
     int64_t displaySize(size_t node) const;
     void updateInspectors(int32_t node);
+    /// Asks the engine for whatever the left pane needs now - category totals,
+    /// filtered sizes - unless exactly that has been asked for already. `live`
+    /// is the scan's tick, which is paced.
+    void requestFacets(bool live);
+    void applyFacets(diskscan::FacetEngine::Result& result);
+    /// Puts a filter on the list and the map, or takes it off for null.
+    void applyFilter(std::shared_ptr<const std::vector<int64_t>> sizes);
     void command(int id);
     void showContextMenu(int x, int y);
     void relaunchElevated();
@@ -115,6 +141,33 @@ private:
     /// Asked at most once per scan, so a refresh does not put the prompt up again.
     bool offeredElevation_ = false;
     ui::BackBuffer toolbarBuffer_;
+
+    /// Everything a pass depends on. A request is only sent when this differs
+    /// from the last one sent, so a refresh that changes nothing costs nothing.
+    struct FacetStamp {
+        uint64_t scan = 0;
+        size_t nodes = 0;
+        int64_t liveNodes = 0;
+        bool appendOnly = true;
+        bool wantTotals = false;
+        SizeMetric metric = SizeMetric::Total;
+        bool useLogical = false;
+        diskscan::FacetSelection selection;
+        bool operator==(const FacetStamp& o) const {
+            return scan == o.scan && nodes == o.nodes && liveNodes == o.liveNodes &&
+                   appendOnly == o.appendOnly && wantTotals == o.wantTotals &&
+                   metric == o.metric && useLogical == o.useLogical && selection == o.selection;
+        }
+    };
+    /// Which scan this is, so a pass that outlives its scan can be told apart.
+    uint64_t scanSerial_ = 0;
+    FacetStamp facetStamp_;
+    bool facetStampValid_ = false;
+    ULONGLONG lastFacetRequest_ = 0;
+    /// The filtered sizes on show, or null. Shared with the list and the map.
+    std::shared_ptr<const std::vector<int64_t>> filter_;
+    /// Last, so it is destroyed first: its thread reads the session's scanner.
+    std::unique_ptr<diskscan::FacetEngine> facets_;
 };
 
 std::wstring browseForFolder(HWND owner) {
@@ -240,10 +293,25 @@ void MainWindow::buildChrome() {
     // The title bar and the panes' scrollbars are drawn by Windows, not by us, so
     // they need telling which palette to use.
     ui::applySystemTheme(window_);
-    for (HWND child : {kindPane_->window(), treePane_->window(), welcome_->window(),
-                       metricCombo_}) {
+    for (HWND child : {kindPane_->window(), kindPane_->modeControl(), treePane_->window(),
+                       welcome_->window(), metricCombo_}) {
         ui::applySystemTheme(child);
     }
+    // Wide enough for every column from the start; the divider is the user's
+    // from then on.
+    kindWidth_ = (std::max)(ui::scaled(window_, kKindPaneWidth), kindPane_->preferredWidth());
+
+    HWND window = window_;
+    facets_ = std::make_unique<diskscan::FacetEngine>(
+        [window](std::shared_ptr<diskscan::FacetEngine::Result> result) {
+            auto* boxed = new std::shared_ptr<diskscan::FacetEngine::Result>(std::move(result));
+            if (!PostMessageW(window, kFacetMessage, 0, LPARAM(boxed))) delete boxed;
+        });
+    kindPane_->onSelectionChanged = [this] {
+        // Nothing picked needs no pass: the filter comes off at once.
+        if (kindPane_->selection().empty()) applyFilter(nullptr);
+        requestFacets(false);
+    };
 
     kindPane_->setPalette(&palette_);
     treePane_->setPalette(&palette_);
@@ -269,6 +337,9 @@ void MainWindow::buildChrome() {
         updateInspectors(node);
     };
     treemap_->onZoomChanged = [this] { layout(); refresh(false); };
+    treemap_->onRendered = [] {
+        if (auto* perf = diskscan::PerfReport::shared()) perf->treemapDrawn();
+    };
     treemap_->tooltipContent = [this](int32_t node, int32_t aggregated, std::wstring* title,
                                       std::wstring* detail) {
         const NodeArena* arena = session_.arena();
@@ -479,7 +550,17 @@ void MainWindow::scan(const std::wstring& path) {
     EnableWindow(stopButton_, TRUE);
     SetWindowTextW(stopButton_, L"Stop");
 
+    // The engine's thread may be part way through the scan about to go.
+    facets_->setScanner(nullptr);
+    ++scanSerial_;
+    facetStampValid_ = false;
+    lastFacetRequest_ = 0;
+    filter_.reset();
+    treePane_->setFilteredSizes(nullptr);
+    treemap_->setFilteredSizes(nullptr, false);
+
     session_.start(path);
+    facets_->setScanner(session_.scanner());
     kindPane_->setScanner(session_.scanner());
     treePane_->setArena(session_.arena(), session_.rootPath());
     treemap_->setArena(session_.arena());
@@ -491,6 +572,12 @@ void MainWindow::showWelcome() {
     if (showingWelcome_) return;
     // Nothing leads back to the results from here, so a scan still running would
     // be publishing into views no one can reach.
+    facets_->setScanner(nullptr);
+    ++scanSerial_;
+    facetStampValid_ = false;
+    filter_.reset();
+    treePane_->setFilteredSizes(nullptr);
+    treemap_->setFilteredSizes(nullptr, false);
     session_.cancel();
     kindPane_->setScanner(nullptr);
     treePane_->setArena(nullptr, L"");
@@ -547,6 +634,8 @@ std::vector<ExtraBlock> MainWindow::extraBlocks() const {
 int64_t MainWindow::displaySize(size_t node) const {
     const NodeArena* arena = session_.arena();
     if (!arena || node >= arena->count()) return 0;
+    // Under a filter every figure on show is of the matching files alone.
+    if (filter_) return node < filter_->size() ? (*filter_)[node] : 0;
     // Only the total has both forms; the recency figures are accumulated from
     // occupied space alone.
     if (!Preferences::shared().showPhysicalFileSize() && session_.metric == SizeMetric::Total) {
@@ -567,6 +656,78 @@ void MainWindow::updateInspectors(int32_t node) {
             return ui::formatBytes(displaySize(n));
         });
     }
+}
+
+// MARK: - Categories and filtering
+
+void MainWindow::requestFacets(bool live) {
+    diskscan::TreeScanner* scanner = session_.scanner();
+    const NodeArena* arena = session_.arena();
+    if (!scanner || !arena || !facets_ || showingWelcome_) return;
+
+    FacetStamp stamp;
+    stamp.scan = scanSerial_;
+    stamp.selection = kindPane_->selection();
+    // The totals are only for the list of categories, and only when it is on
+    // screen. The file-type list has its figures from the scanner already.
+    stamp.wantTotals = Preferences::shared().showFileKindStatistics() &&
+                       kindPane_->mode() == KindPane::Mode::Categories;
+    if (!stamp.wantTotals && stamp.selection.empty()) {
+        // Nothing to ask for, and nothing asked: the last request is forgotten,
+        // or picking the same row again would look like a repeat of it and be
+        // dropped, leaving the row highlighted over an unfiltered list.
+        facetStampValid_ = false;
+        return;
+    }
+    stamp.nodes = arena->count();
+    stamp.liveNodes = scanner->liveNodeCount();
+    stamp.appendOnly = scanner->treeIsAppendOnly();
+    stamp.metric = session_.metric;
+    stamp.useLogical = !Preferences::shared().showPhysicalFileSize();
+    if (facetStampValid_ && stamp == facetStamp_) return;
+
+    const ULONGLONG now = GetTickCount64();
+    if (live && lastFacetRequest_ != 0 && now - lastFacetRequest_ < kFacetLiveIntervalMs) return;
+    lastFacetRequest_ = now;
+    facetStamp_ = stamp;
+    facetStampValid_ = true;
+
+    diskscan::FacetEngine::Request request;
+    request.scan = stamp.scan;
+    request.wantTotals = stamp.wantTotals;
+    request.selection = stamp.selection;
+    request.metric = stamp.metric;
+    request.useLogical = stamp.useLogical;
+    facets_->request(request);
+}
+
+void MainWindow::applyFacets(diskscan::FacetEngine::Result& result) {
+    // Asked of a scan, or in a measure, that the window has since left.
+    const diskscan::FacetEngine::Request& request = result.request;
+    if (request.scan != scanSerial_ || request.metric != session_.metric ||
+        request.useLogical != !Preferences::shared().showPhysicalFileSize()) {
+        return;
+    }
+    if (result.pass.hasTotals) {
+        kindPane_->setCategoryTotals(std::move(result.pass.totals));
+        if (auto* perf = diskscan::PerfReport::shared()) perf->categoryTotalsShown();
+    }
+    // Sizes for a selection that has changed since are for the wrong files; the
+    // pass for what is picked now is already on its way.
+    if (result.pass.hasSizes && request.selection == kindPane_->selection()) {
+        applyFilter(std::make_shared<const std::vector<int64_t>>(std::move(result.pass.sizes)));
+    }
+}
+
+void MainWindow::applyFilter(std::shared_ptr<const std::vector<int64_t>> sizes) {
+    if (!sizes && !filter_) return;
+    filter_ = std::move(sizes);
+    treePane_->setFilteredSizes(filter_);
+    treePane_->refresh();
+    // During a scan the map redraws on its own clock, and takes the filter then.
+    treemap_->setFilteredSizes(filter_, !session_.isScanning());
+    updateInspectors(treePane_->selectedNode());
+    InvalidateRect(window_, nullptr, FALSE);
 }
 
 void MainWindow::updateMetricAvailability() {
@@ -618,6 +779,7 @@ void MainWindow::refresh(bool live) {
     treePane_->setGeneration(session_.generation());
     kindPane_->refresh();
     treePane_->refresh();
+    requestFacets(live);
     if (live) {
         treemap_->liveRefresh();
     } else {
@@ -633,6 +795,8 @@ void MainWindow::refresh(bool live) {
         InvalidateRect(window_, nullptr, FALSE);
         return;
     }
+
+    if (auto* perf = diskscan::PerfReport::shared()) perf->firstResults();
 
     int64_t files = arena->fileCount[0];
     // What is still in the tree, not every slot ever allocated: a deleted folder
@@ -692,6 +856,8 @@ void MainWindow::relaunchElevated() {
 }
 
 void MainWindow::offerElevationIfUseful() {
+    // A question nobody is there to answer would hold a measured run for ever.
+    if (diskscan::PerfReport::shared()) return;
     if (offeredElevation_ || !Preferences::shared().offerElevation()) return;
     if (!session_.elevationWouldHelp() || !session_.scanningWholeVolume()) return;
     offeredElevation_ = true;
@@ -1173,7 +1339,7 @@ LRESULT MainWindow::handle(UINT message, WPARAM w, LPARAM l) {
                          SWP_NOZORDER | SWP_NOACTIVATE);
             HFONT font = ui::font(window_, ui::FontRole::Body);
             for (HWND control : {openButton_, metricCombo_, zoomOutButton_, stopButton_,
-                                 refreshButton_}) {
+                                 refreshButton_, kindPane_->modeControl()}) {
                 SendMessageW(control, WM_SETFONT, WPARAM(font), TRUE);
             }
             layout();
@@ -1185,8 +1351,8 @@ LRESULT MainWindow::handle(UINT message, WPARAM w, LPARAM l) {
             if (ui::refreshTheme()) {
                 ui::applySystemTheme(window_);
                 if (treemap_) {
-                    for (HWND child : {kindPane_->window(), treePane_->window(),
-                                       welcome_->window(), metricCombo_}) {
+                    for (HWND child : {kindPane_->window(), kindPane_->modeControl(),
+                                       treePane_->window(), welcome_->window(), metricCombo_}) {
                         ui::applySystemTheme(child);
                     }
                     treemap_->refresh();
@@ -1213,8 +1379,29 @@ LRESULT MainWindow::handle(UINT message, WPARAM w, LPARAM l) {
             // one screen the user is not in the middle of reading something on.
             if (welcome_) welcome_->setUpdate(UpdateCheck::shared().result());
             return 0;
+        case kFacetMessage: {
+            std::unique_ptr<std::shared_ptr<diskscan::FacetEngine::Result>> result(
+                reinterpret_cast<std::shared_ptr<diskscan::FacetEngine::Result>*>(l));
+            if (result && *result) applyFacets(**result);
+            return 0;
+        }
+        case kPerfMessage: {
+            std::unique_ptr<std::function<void()>> work(
+                reinterpret_cast<std::function<void()>*>(l));
+            if (work && *work) (*work)();
+            return 0;
+        }
         case ScanSession::kRefreshMessage:
+            // The figures a finished scan settles on are asked for once more,
+            // even when the last pass of the scan happened to cover everything:
+            // one cheap pass, and "totals shown" then always follows "complete".
+            if (!session_.isScanning()) facetStampValid_ = false;
             refresh(false);
+            if (auto* perf = diskscan::PerfReport::shared()) {
+                if (!session_.isScanning() && session_.scanner()) {
+                    perf->scanCompleted(session_.scanner()->liveNodeCount());
+                }
+            }
             SetWindowTextW(stopButton_, L"Stop");
             EnableWindow(stopButton_, TRUE);
             offerElevationIfUseful();
@@ -1333,11 +1520,13 @@ LRESULT MainWindow::handle(UINT message, WPARAM w, LPARAM l) {
             // Refused until the question is answered, which is the only way to
             // keep files that are still on their countdown.
             if (!settlePendingBefore([this] {
+                    facets_->setScanner(nullptr);
                     session_.cancel();
                     DestroyWindow(window_);
                 })) {
                 return 0;
             }
+            facets_->setScanner(nullptr);
             session_.cancel();
             DestroyWindow(window_);
             return 0;
@@ -1348,6 +1537,62 @@ LRESULT MainWindow::handle(UINT message, WPARAM w, LPARAM l) {
             break;
     }
     return DefWindowProcW(window_, message, w, l);
+}
+
+// MARK: - Performance report
+
+/// What the report does to a finished scan, each timed until the app is idle
+/// again. They run three times and the quickest of each is kept, so every action
+/// has to mean the same thing on each pass: the unnamed first entry puts back
+/// what the previous pass changed, and the row picked moves down one so that
+/// selecting is never re-selecting.
+///
+/// A change that adds something a user can do to a scan should add it here, or
+/// it goes unmeasured.
+std::vector<diskscan::PerfReport::Action> MainWindow::perfInteractions(int pass) {
+    std::vector<diskscan::PerfReport::Action> list;
+    if (pass > 0) {
+        list.emplace_back("", [this] {
+            treePane_->clearSelection();
+            treemap_->setHighlightedNode(-1);
+            // Row 0 is the scanned folder; row 1 is the biggest thing in it.
+            if (treePane_->rowCount() > 1) treePane_->setExpanded(treePane_->nodeAtRow(1), false);
+            perfSelectLeftRow(-1);
+        });
+    }
+    list.emplace_back("resize_redraw_ms", [this, pass] {
+        // Smaller, then back, then smaller: the same amount of map to redraw
+        // each time.
+        const int sign = pass % 2 == 0 ? -1 : 1;
+        RECT frame;
+        GetWindowRect(window_, &frame);
+        SetWindowPos(window_, nullptr, 0, 0, (frame.right - frame.left) + sign * 160,
+                     (frame.bottom - frame.top) + sign * 100,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    });
+    list.emplace_back("expand_folder_ms", [this] {
+        if (treePane_->rowCount() > 1) treePane_->setExpanded(treePane_->nodeAtRow(1), true);
+    });
+    list.emplace_back("select_row_ms", [this, pass] {
+        if (treePane_->rowCount() > 1) {
+            treePane_->selectRow((std::min)(2 + pass, treePane_->rowCount() - 1));
+        }
+    });
+    list.emplace_back("zoom_in_ms", [this] {
+        const NodeArena* arena = session_.arena();
+        const int32_t node = treePane_->nodeAtRow(1);
+        if (arena && node > 0 && arena->isDirectory(size_t(uint32_t(node)))) {
+            treemap_->zoomTo(node);
+        }
+    });
+    list.emplace_back("zoom_out_ms", [this] { treemap_->zoomOut(); });
+    list.emplace_back("select_left_row_ms", [this, pass] { perfSelectLeftRow(pass); });
+    return list;
+}
+
+/// Clicks a row in the left pane, or clears what is picked there for -1.
+void MainWindow::perfSelectLeftRow(int row) {
+    kindPane_->clickRow(row);
 }
 
 void MainWindow::run(const std::wstring& initialPath) {
@@ -1380,9 +1625,21 @@ void MainWindow::run(const std::wstring& initialPath) {
     ShowWindow(window_, SW_SHOW);
     UpdateWindow(window_);
 
+    diskscan::PerfReport* perf = diskscan::PerfReport::shared();
+    if (perf) {
+        HWND window = window_;
+        perf->start([window](std::function<void()> work) {
+            auto* boxed = new std::function<void()>(std::move(work));
+            if (!PostMessageW(window, kPerfMessage, 0, LPARAM(boxed))) delete boxed;
+        });
+        perf->interactions = [this](int pass) { return perfInteractions(pass); };
+        perf->windowShown();
+    }
+
     // Asked once at launch, and only if the user has left it on. The answer is
     // cached, so opening About later costs nothing and shows the same thing.
-    if (Preferences::shared().checkForUpdates()) UpdateCheck::shared().check(window_);
+    // Not on a measured run: a request to the network is noise in the figures.
+    if (!perf && Preferences::shared().checkForUpdates()) UpdateCheck::shared().check(window_);
 
     if (!initialPath.empty()) scan(initialPath);
 
@@ -1413,10 +1670,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ui::initialiseAppTheme();
     diskscan::FileKind::warmUp();
 
+    // DiskSpace.exe [folder] [--perf-report <file>]. The second is for
+    // scripts/perf-compare.ps1: see core/perf_report.h.
     std::wstring initialPath;
     int count = 0;
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (arguments && count > 1) initialPath = arguments[1];
+    for (int i = 1; arguments && i < count; ++i) {
+        const std::wstring argument = arguments[i];
+        if (argument == L"--perf-report" && i + 1 < count) {
+            diskscan::PerfReport::configure(arguments[++i]);
+        } else if (initialPath.empty()) {
+            initialPath = argument;
+        }
+    }
     if (arguments) LocalFree(arguments);
 
     app::runApplication(initialPath);

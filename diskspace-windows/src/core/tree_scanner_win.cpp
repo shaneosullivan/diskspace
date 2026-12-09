@@ -6,6 +6,8 @@
 
 #include <windows.h>
 
+#include <cstring>
+
 #include "file_kind.h"
 #include "win_util.h"
 
@@ -96,22 +98,26 @@ static inline bool isDotOrDotDot(const wchar_t* p, size_t len) {
     return false;
 }
 
-void TreeScanner::readDirectory(void* handle, ScanBatch* batch, void* buffer, size_t bufferSize,
-                                std::vector<wchar_t>* dirPath) {
-    HANDLE h = HANDLE(handle);
-    const size_t dirPathLength = dirPath->size();
-    const bool resolveCompressed = options_.resolveCompressedSizes;
-    const bool dedupe = options_.countHardlinksOnce;
+// The two shapes a file id arrives in. On NTFS the 128-bit one is the 64-bit one
+// with zeroes above it, so the same file has the same key either way; where the
+// upper half is in use (ReFS) it is folded in rather than dropped.
+static inline uint64_t fileIdKey(const LARGE_INTEGER& id) { return uint64_t(id.QuadPart); }
+static inline uint64_t fileIdKey(const FILE_ID_128& id) {
+    uint64_t low = 0, high = 0;
+    memcpy(&low, id.Identifier, 8);
+    memcpy(&high, id.Identifier + 8, 8);
+    return high == 0 ? low : low ^ (high * 0x9E3779B97F4A7C15ull);
+}
 
-    // FileIdBothDirectoryInfo is the closest thing Windows has to a bulk stat: one
-    // call fills the buffer with as many entries as fit, each carrying its name,
-    // both sizes, its timestamps, its attributes and its file id. Nothing here
-    // needs a per-entry syscall.
-    BOOL ok = GetFileInformationByHandleEx(h, FileIdBothDirectoryRestartInfo, buffer,
-                                           DWORD(bufferSize));
-    while (ok) {
-        batch->syscalls += 1;
-        auto* info = reinterpret_cast<FILE_ID_BOTH_DIR_INFO*>(buffer);
+// Everything one filled buffer holds, into the batch. `Info` is whichever of the
+// two directory records the buffer was filled with; the fields read here have
+// the same names in both.
+template <class Info>
+static void appendEntries(const void* buffer, ScanBatch* batch, std::vector<wchar_t>* dirPath,
+                          bool resolveCompressed, bool dedupe) {
+    const size_t dirPathLength = dirPath->size();
+    {
+        auto* info = reinterpret_cast<const Info*>(buffer);
         for (;;) {
             size_t nameLen = size_t(info->FileNameLength) / sizeof(wchar_t);
             const wchar_t* name = info->FileName;
@@ -170,16 +176,56 @@ void TreeScanner::readDirectory(void* handle, ScanBatch* batch, void* buffer, si
 
                 batch->append(name, nameLen, FileKind::classify(name, nameLen), 0, logical,
                               allocated, true,
-                              dedupe ? uint64_t(info->FileId.QuadPart) : 0,
+                              dedupe ? fileIdKey(info->FileId) : 0,
                               epochSecondsFromFileTime(info->CreationTime.QuadPart));
             }
 
         nextEntry:
             if (info->NextEntryOffset == 0) break;
-            info = reinterpret_cast<FILE_ID_BOTH_DIR_INFO*>(reinterpret_cast<uint8_t*>(info) +
-                                                            info->NextEntryOffset);
+            info = reinterpret_cast<const Info*>(reinterpret_cast<const uint8_t*>(info) +
+                                                 info->NextEntryOffset);
         }
-        ok = GetFileInformationByHandleEx(h, FileIdBothDirectoryInfo, buffer, DWORD(bufferSize));
+    }
+}
+
+void TreeScanner::readDirectory(void* handle, ScanBatch* batch, void* buffer, size_t bufferSize,
+                                std::vector<wchar_t>* dirPath) {
+    HANDLE h = HANDLE(handle);
+    const bool resolveCompressed = options_.resolveCompressedSizes;
+    const bool dedupe = options_.countHardlinksOnce;
+
+    // The closest thing Windows has to a bulk stat: one call fills the buffer
+    // with as many entries as fit, each carrying its name, both sizes, its
+    // timestamps, its attributes and its file id. Nothing here needs a per-entry
+    // syscall.
+    //
+    // Which record is asked for matters a great deal. FileIdBothDirectoryInfo
+    // also carries each file's 8.3 short name, which nothing here reads and
+    // which NTFS has to go and find: in a folder of long generated names it
+    // turns a read of milliseconds into one of seconds. C:\Windows\WinSxS\
+    // Manifests, 40,000 files, took 2.2 s that way and 0.013 s this way, on one
+    // worker, and a scan of the whole drive cannot end before that folder does.
+    // FileIdExtdDirectoryInfo has everything but the short name. A file system
+    // that does not offer it refuses the first call, and the older record is
+    // asked for instead.
+    bool extended = true;
+    BOOL ok = GetFileInformationByHandleEx(h, FileIdExtdDirectoryRestartInfo, buffer,
+                                           DWORD(bufferSize));
+    if (!ok && GetLastError() != ERROR_NO_MORE_FILES) {
+        extended = false;
+        ok = GetFileInformationByHandleEx(h, FileIdBothDirectoryRestartInfo, buffer,
+                                          DWORD(bufferSize));
+    }
+    while (ok) {
+        batch->syscalls += 1;
+        if (extended) {
+            appendEntries<FILE_ID_EXTD_DIR_INFO>(buffer, batch, dirPath, resolveCompressed, dedupe);
+        } else {
+            appendEntries<FILE_ID_BOTH_DIR_INFO>(buffer, batch, dirPath, resolveCompressed, dedupe);
+        }
+        ok = GetFileInformationByHandleEx(
+            h, extended ? FileIdExtdDirectoryInfo : FileIdBothDirectoryInfo, buffer,
+            DWORD(bufferSize));
     }
     if (GetLastError() != ERROR_NO_MORE_FILES) batch->errors += 1;
 }
