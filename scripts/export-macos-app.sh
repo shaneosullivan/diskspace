@@ -250,9 +250,15 @@ if [ ! -d "$RESOURCE_BUNDLE" ]; then
   echo "         toolbar images. Did swift build emit the resource bundle?"
   exit 1
 fi
+# Where inside the bundle depends on the toolchain. Swift up to 6.3 wrote the
+# images flat at its top level; 6.4 writes a proper bundle, with an Info.plist
+# and the images under Contents/Resources. Assets asks Bundle for them by name,
+# which finds either, so either is a good bundle. Neither is a broken one.
 missing_images=""
 for image in collapse side_hide side_show zoom-in zoom-out; do
-  [ -f "$RESOURCE_BUNDLE/$image.png" ] || missing_images="$missing_images $image.png"
+  [ -f "$RESOURCE_BUNDLE/$image.png" ] \
+    || [ -f "$RESOURCE_BUNDLE/Contents/Resources/$image.png" ] \
+    || missing_images="$missing_images $image.png"
 done
 if [ -n "$missing_images" ]; then
   echo "  ERROR: the resource bundle is missing:$missing_images"
