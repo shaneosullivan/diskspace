@@ -57,6 +57,48 @@ extension FileCategory {
     }
 }
 
+/// The left pane's table. A row here is a filter that is on or off, so a plain
+/// click on the one selected row turns it off again. NSTableView on its own
+/// leaves that row selected and only lets go of it on a Command-click or a
+/// click in the empty space under the rows, which a full list does not have.
+///
+/// With several rows selected a plain click keeps its usual meaning, narrowing
+/// the selection to the row clicked, and modified clicks are left alone.
+final class FacetTableView: NSTableView {
+    /// A click on a row's label comes here twice. The table handles it, then
+    /// offers the same event to the view under the pointer, and a label passes
+    /// what it does not want back up the responder chain to the table. By then
+    /// the row is selected, so the second arrival would read as a click on the
+    /// selected row and undo the first.
+    private var isHandlingMouseDown = false
+
+    /// True while a click is being followed, from the press to the release. The
+    /// table highlights the row on the press and only announces the selection on
+    /// the release, so in between it shows a selection its controller has not
+    /// heard about. A refresh landing in that gap must leave the selection be.
+    private(set) var isTrackingClick = false
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isHandlingMouseDown else {
+            super.mouseDown(with: event)
+            return
+        }
+        isHandlingMouseDown = true
+        defer { isHandlingMouseDown = false }
+
+        let clicked = row(at: convert(event.locationInWindow, from: nil))
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if clicked >= 0, modifiers.isEmpty, selectedRowIndexes == IndexSet(integer: clicked) {
+            window?.makeFirstResponder(self)
+            deselectRow(clicked)
+            return
+        }
+        isTrackingClick = true
+        defer { isTrackingClick = false }
+        super.mouseDown(with: event)
+    }
+}
+
 /// Feeds the left-hand table in either facet and reports which rows are picked.
 ///
 /// A row's `id` is a `FileKind` id in the file-type facet and a `FileCategory`
@@ -208,6 +250,9 @@ final class FacetTableController: NSObject, NSTableViewDataSource, NSTableViewDe
                 }
             }
         }
+        // Mid-click the table is ahead of `selectedIDs`, and putting the old
+        // selection back would undo the click. The release reports the new one.
+        if (tableView as? FacetTableView)?.isTrackingClick == true { return }
         var indexes = IndexSet()
         for (i, row) in rows.enumerated() where selectedIDs.contains(row.id) {
             indexes.insert(i)

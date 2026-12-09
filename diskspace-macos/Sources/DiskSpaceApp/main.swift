@@ -487,7 +487,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
     private var pendingTimer: Timer?
     private let palette = KindPalette()
 
-    private let kindTable = NSTableView()
+    private let kindTable = FacetTableView()
     private let treePane = TreePaneView()
     private var kindPane: NSView!
     private var outlineView: FileOutlineView { treePane.outlineView }
