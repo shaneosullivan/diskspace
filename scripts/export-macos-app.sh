@@ -51,10 +51,10 @@ NOTARY_KEYCHAIN_PROFILE="${DISKSPACE_NOTARY_PROFILE:-DiskSpaceNotary}"
 NOTARY_PASSWORD="${DISKSPACE_NOTARY_PASSWORD:-}"
 
 # Shown in Finder and the About window. Increment for each release.
-APP_VERSION="1.2.0"
+APP_VERSION="1.2.1"
 
 # Must be an integer and must increase with every submission to Apple.
-BUILD_NUMBER="9"
+BUILD_NUMBER="10"
 
 APP_NAME="Disk Space"
 BUNDLE_ID="com.chofter.diskspace"
