@@ -85,6 +85,19 @@
   </recommends>
 
   <releases>
+    <release version="1.2.0" date="2026-12-09">
+      <description>
+        <p>
+          A Categories list beside the file types: Applications, Documents,
+          Source Code, Caches and a dozen more. Pick one or several, in either
+          list, and the file list and the map show only those files.
+        </p>
+        <p>
+          The file list has a header, with a button that closes every folder
+          below the top one.
+        </p>
+      </description>
+    </release>
     <release version="1.1.4" date="2026-09-04">
       <description>
         <p>
