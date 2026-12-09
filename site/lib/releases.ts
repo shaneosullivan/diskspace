@@ -40,6 +40,15 @@ export type AlternativeDownload = {
 export const releases: Record<Platform, Array<ReleaseRecord>> = {
   mac: [
     {
+      version: "1.2.0",
+      date: "2026-12-09",
+      description:
+        "You can now filter all the files by both file type and category",
+      url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.0%2FDiskSpace-1.2.0.dmg?alt=media&token=634dd766-6249-4a09-9ad3-d6f83bc0284a",
+      sha256:
+        "873e8146b0c073716b6b9320b040e206fdc2c2d7bc4066f52044ea58f37090ce",
+    },
+    {
       version: "1.1.4",
       date: "2026-09-04",
       description:
@@ -86,6 +95,16 @@ export const releases: Record<Platform, Array<ReleaseRecord>> = {
   ],
   windows: [
     {
+      version: "1.2.0",
+      date: "2026-12-09",
+      description:
+        "You can now filter all the files by both file type and category",
+      url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.0%2FDiskSpace.exe?alt=media&token=10c63c4b-392b-4b0f-8884-20d7406292aa",
+      sha256:
+        "939e77de7209fb0078c591a2f7dd0823959de3e0b6de0ec79eb55a5fabaff104",
+      storeUrl: "https://apps.microsoft.com/detail/9nwpgvh9rp8l",
+    },
+    {
       version: "1.1.4",
       date: "2026-09-04",
       description:
@@ -120,6 +139,29 @@ export const releases: Record<Platform, Array<ReleaseRecord>> = {
     },
   ],
   linux: [
+    {
+      version: "1.2.0",
+      date: "2026-12-09",
+      description:
+        "You can now filter all the files by both file type and category",
+      url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.0%2FDiskSpace-1.2.0-amd64.deb?alt=media&token=b43f0734-d8b9-4e93-899e-cd29e04fb6af",
+      sha256:
+        "90416fff3a9f677941e58d0be6544c8deb1f006ba4f2becefde4011a6b143693",
+      alternatives: [
+        {
+          format: "tarball",
+          url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.0%2FDiskSpace-1.2.0-x86_64.tar.gz?alt=media&token=d9dab237-ab27-4720-804e-c6f8c1fa6e88",
+          sha256:
+            "7487f254f3e88a0eebe0869e65404ac14a3774ebcf9bbc2aa1d486e4e523e6a8",
+        },
+        {
+          format: "appimage",
+          url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.0%2FDiskSpace.AppImage?alt=media&token=fb83bce3-f90e-404b-87f9-e7adb6ff6179",
+          sha256:
+            "821f68c7d9d842ab68479a5a620d617ceb7c49e5f6e35633a83081a7c5a5641c",
+        },
+      ],
+    },
     {
       version: "1.1.4",
       date: "2026-09-04",
