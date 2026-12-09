@@ -344,8 +344,12 @@ void TreeScanner::discardSubtree(int32_t node) {
         seenIds_.retain([&](int32_t owner) { return !isDescendant(owner, node); });
     }
 
-    arena_.childStart[size_t(node)] = 0;
+    // The count first. A category pass may be walking the tree on its own
+    // thread, and one that read the start as 0 with the old count still in
+    // place would take nodes 0 onward - the root among them - for this folder's
+    // children and walk the whole tree again from inside it.
     arena_.childCount[size_t(node)] = 0;
+    arena_.childStart[size_t(node)] = 0;
     arena_.publish();
 }
 

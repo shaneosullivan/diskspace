@@ -106,6 +106,8 @@ private:
     /// Index of the row at window coordinate `y`, or -1.
     int rowAt(int y, const Context& context) const;
     void toggle(int32_t node);
+    /// Takes out of the selection every row the filter has just hidden.
+    void dropHiddenFromSelection();
     /// Select from the anchor to `node`, taking only rows that sit beside the
     /// anchor: same parent, same depth. A range that swept up whatever happened
     /// to be expanded in between would select things the user cannot see the

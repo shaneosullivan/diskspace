@@ -93,9 +93,15 @@ if [ "$PLATFORM" = Linux ]; then
     # comes too: the build compiles it in.
     BASE_SRC="$WORK/src-base"
     rm -rf "$BASE_SRC"; mkdir -p "$BASE_SRC"
-    git archive "$BASE" diskspace-linux core cli assets/images | tar -x -C "$BASE_SRC"
+    # -m: each file is as new as this extraction, not as old as its commit. The
+    # build directory is kept between runs, and with commit times a base older
+    # than the last one built looks unchanged to the build, which then hands
+    # back the previous base's binary to be measured as this one.
+    git archive "$BASE" diskspace-linux core cli assets/images | tar -xm -C "$BASE_SRC"
   fi
-  BASE_BIN="$(build_linux base "$BASE_SRC")"
+  # A base from a directory builds apart from one out of git: a build directory
+  # belongs to the sources it was configured for.
+  BASE_BIN="$(build_linux "${BASE_DIR:+dir-}base" "$BASE_SRC")"
   HEAD_BIN="$(build_linux head "$REPO")"
 
   # Both sides are measured the same way or the comparison means nothing, and

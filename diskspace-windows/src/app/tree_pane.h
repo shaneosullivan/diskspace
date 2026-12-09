@@ -142,6 +142,8 @@ private:
     int scrollY_ = 0;
     int scrollX_ = 0;
     int contentWidth_ = 0;
+    /// Takes out of the selection every row the filter has just hidden.
+    void dropHiddenFromSelection();
     int32_t selected_ = -1;
     /// Where a shift-click measures from: the last row picked without shift.
     int32_t anchor_ = -1;

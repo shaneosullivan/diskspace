@@ -93,7 +93,27 @@ void TreePane::setUseLogicalSize(bool logical) {
 void TreePane::setFilteredSizes(std::shared_ptr<const std::vector<int64_t>> sizes) {
     if (sizes == filter_) return;
     filter_ = std::move(sizes);
+    dropHiddenFromSelection();
     refresh();
+}
+
+void TreePane::dropHiddenFromSelection() {
+    if (!filter_) return;
+    // A row the filter has taken off the screen cannot stay selected: Delete
+    // acts on the whole selection, and would bin a file nobody can see. Only
+    // what this pass measured is judged; a node published since is not hidden
+    // for good, just not counted yet.
+    const auto hidden = [&](int32_t node) {
+        const size_t index = size_t(uint32_t(node));
+        return node != root_ && index < filter_->size() && (*filter_)[index] <= 0;
+    };
+    for (auto it = selection_.begin(); it != selection_.end();) {
+        it = hidden(*it) ? selection_.erase(it) : std::next(it);
+    }
+    if (anchor_ >= 0 && selection_.count(anchor_) == 0) anchor_ = -1;
+    if (selected_ >= 0 && selection_.count(selected_) == 0) {
+        selected_ = selection_.empty() ? -1 : *selection_.begin();
+    }
 }
 
 void TreePane::refresh() {

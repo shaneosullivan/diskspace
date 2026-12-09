@@ -1311,7 +1311,13 @@ void MainWindow::requestFacets(bool live) {
     // screen. The file-type list has its figures from the scanner already.
     stamp.wantTotals = Preferences::shared().showFileKinds() &&
                        kinds_.mode() == KindPane::Mode::Categories;
-    if (!stamp.wantTotals && stamp.selection.empty()) return;
+    if (!stamp.wantTotals && stamp.selection.empty()) {
+        // Nothing to ask for, and nothing asked: the last request is forgotten,
+        // or picking the same row again would look like a repeat of it and be
+        // dropped, leaving the row highlighted over an unfiltered list.
+        facetStampValid_ = false;
+        return;
+    }
     stamp.nodes = scanner->arena().count();
     stamp.liveNodes = scanner->liveNodeCount();
     stamp.appendOnly = scanner->treeIsAppendOnly();
