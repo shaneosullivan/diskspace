@@ -83,7 +83,7 @@ export default function StructuredData() {
       "A walkthrough of Disk Space: scanning a drive, the treemap of every " +
       "file drawn by size, and ranking folders by what arrived recently.",
     thumbnailUrl: `https://i.ytimg.com/vi/${demoVideoId}/maxresdefault.jpg`,
-    uploadDate: "2026-08-26",
+    uploadDate: "2026-08-26T00:00:00+00:00",
     contentUrl: `https://www.youtube.com/watch?v=${demoVideoId}`,
     embedUrl: `https://www.youtube-nocookie.com/embed/${demoVideoId}`,
     publisher,
