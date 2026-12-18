@@ -23,6 +23,19 @@ enum FullDiskAccess {
         return false
     }
 
+    /// Run with this, the app prints nothing and exits 0 if it has access.
+    static let checkArgument = "--check-full-disk-access"
+
+    /// What to put in the list: the app, or the bare binary when run without one.
+    static var appURL: URL {
+        let bundle = Bundle.main.bundleURL
+        return bundle.pathExtension == "app" ? bundle : Bundle.main.executableURL ?? bundle
+    }
+
+    static var appName: String { appURL.deletingPathExtension().lastPathComponent }
+
+    static var appImage: NSImage { NSWorkspace.shared.icon(forFile: appURL.path) }
+
     static func openSettings() {
         let url = URL(
             string:
@@ -647,15 +660,8 @@ final class WelcomeView: NSView {
     }
 
     @objc private func requestAccess() {
-        FullDiskAccess.openSettings()
-        // The grant only takes effect on relaunch, so say so rather than leaving
-        // the user wondering why the banner is still there.
-        let alert = NSAlert()
-        alert.messageText = "Grant access, then relaunch"
-        alert.informativeText =
-            "Add Disk Space to Full Disk Access in System Settings, then quit and reopen the app for the change to take effect."
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        AccessGuide.shared.onGranted = { [weak self] in self?.refreshAccessState() }
+        AccessGuide.shared.show(over: window)
     }
 
     @objc private func browse() { onBrowse() }

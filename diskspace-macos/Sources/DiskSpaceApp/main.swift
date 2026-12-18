@@ -614,6 +614,7 @@ final class MainWindowController: NSObject, TreemapViewDelegate, NSMenuItemValid
         // have to be decided before it starts rather than quietly dropped.
         guard settlePendingBefore({ [weak self] in self?.scan(path: path) }) else { return }
         pendingDeletes.clear()
+        AccessGuide.shared.close()
 
         InformationPanelController.shared.clear()
         SelectionListPanelController.shared.clear()
@@ -2434,6 +2435,9 @@ func dumpSuggestions() {
 }
 
 let rawArgs = Array(CommandLine.arguments.dropFirst())
+if rawArgs.contains(FullDiskAccess.checkArgument) {
+    exit(FullDiskAccess.isGranted ? 0 : 1)
+}
 if rawArgs.contains("--suggestions") {
     dumpSuggestions()
     exit(0)
