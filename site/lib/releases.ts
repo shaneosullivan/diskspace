@@ -40,6 +40,15 @@ export type AlternativeDownload = {
 export const releases: Record<Platform, Array<ReleaseRecord>> = {
   mac: [
     {
+      version: "1.2.2",
+      date: "2026-12-18",
+      description:
+        "Granting Full Disk Access is now a guided step: drag the icon into System Settings and the app notices by itself.",
+      url: "https://firebasestorage.googleapis.com/v0/b/myelevation-1.firebasestorage.app/o/diskspace%2Freleases%2F1.2.2%2FDiskSpace-1.2.2.dmg?alt=media&token=e59cf65c-a520-47d7-842f-0e1775028c30",
+      sha256:
+        "c14cc7da4073b3e61ebca851a6935fedab7b0a9a289cf894477cb2c4158f1b5e",
+    },
+    {
       version: "1.2.1",
       date: "2026-12-09",
       description:
